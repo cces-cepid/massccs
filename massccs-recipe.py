@@ -1,7 +1,7 @@
 """
 MASS-CCS 2.0
 This image is used for development of MASS-CCS
-(Molecular Dynamics Simulation).
+(Collision Cross Section calculations by the trajectory method).
 
 Contents:
   Ubuntu 26.04
