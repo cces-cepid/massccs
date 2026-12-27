@@ -17,84 +17,55 @@
 #ifndef MASSCCS_V1_SYSTEM_H
 #define MASSCCS_V1_SYSTEM_H
 
-#include <fstream>
-#include <map>
-
-#include "Input.h"
-#include "Time.h"
-#include "omp.h"
-#include <algorithm>
-#include <vector>
-#include "RandomNumber.h"
-#include "Math.h"
-#include "MoleculeTarget.h"
-#include "GasBuffer.h"
-#include "Equipotential.h"
-#include "LinkedCell.h"
 #include "Force.h"
-#include <iomanip>
-#include <sstream>
-#include <string>
-#include <fstream>
-#include <stdio.h>
-#include <cstring>
-#include <iostream>
+#include "GasBuffer.h"
+#include "Input.h"
+#include "LinkedCell.h"
+#include "MoleculeTarget.h"
+#include "RandomNumber.h"
+#include "Vec3.h"
+#include <memory>
 
-using namespace std;
+/*
+ * Smallest ellipsoid, growing the three axes by the same amount from the given ones, that
+ * contains the spheres of the given radius around all the target atoms.
+ */
+void enclosingEllipsoid(const MoleculeTarget &moleculeTarget, double radius, double &a, double &b, double &c);
 
+// CCS calculation of a target molecule by the trajectory method
 class System {
-private:
-  unsigned int seed, nProbe, nIter, equipotential_flag, gas_buffer_flag, nthreads;
-  unsigned int short_range_cutoff, long_range_flag, long_range_cutoff, polarizability_flag, user_ff_flag;
-  double temperatureTarget, dt, skin;
-  double lj_cutoff;
-  double coul_cutoff;
-  unsigned int force_type; 
-  string targetFilename, user_ff;
-  Input *input;
-  RandomNumber *mt{};
-  MoleculeTarget *moleculeTarget;
-  GasBuffer *gas;
-  Equipotential *equipotential;
-  LinkedCell *linkedcell;
-
-  double ccs{}, ccs2{};
-  double CCS_ave, CCS_err;
-  double mu; 
-  double alpha;
-  double Inertia;
-  double d_bond;
-
-  double bmax;
-  double a, b, c;
-  double lx, ly, lz;
-
-  void setup(GasBuffer *gasProbe,bool &hit, double rndVal1, double rndVal2, double rndVal3, double rndVal4, double rndVal5, 
-double rndVal6, double rndVal7, double rndVal8, double rndVal9);
-  double velDistr(double v, double m, double temperature);
-  double velGenerator(double m, double temperature, double sd);
-  double KineticEnergy(double m, vector<double> v);
-  double anglevec(vector<double> vi, vector<double> vf);
-  void rotate(vector<double> &r, vector<double> &v, vector<double> angles);
-  void rotate_gas(vector<double> &v, double theta, double phi);
-  void geometric_ellipsoid();
-
-  void first_half_verlet_constrained(vector<double> &ri, vector<double> &rj, vector<double> &vi, vector<double> &vj,
- vector<double> fi, vector<double> fj, double mi, double mj, double dt, double d2ij);
-
-  void second_half_verlet_constrained(vector<double> ri, vector<double> rj, vector<double> &vi, vector<double> &vj,
- vector<double> fi, vector<double> fj, double mi, double mj, double dt);  
-
 public:
+  // runs the whole calculation; throws std::runtime_error when it is not possible
+  explicit System(const char *inputFilename);
 
-  explicit System(char *inputFilename);
-  
-  void run_He(GasBuffer *gasProbe, bool &success, double &chi, double dt, Force *force);
-  void run_N2(GasBuffer *gasProbe, bool &success, double &chi, double dt, Force *force);
-  void run_CO2(GasBuffer *gasProbe, bool &success, double &chi, double dt, Force *force);
-  //void run_N2_one_site(GasBuffer *gasProbe, bool &success, double &chi, double dt, Force *force);
+private:
+  // the gas molecule: center of mass and, for linear gases, vector between the outer sites
+  struct Probe {
+    Vec3 r, v;
+    Vec3 bond, bondVelocity;
+  };
 
-  ~System();
+  // Free: does not cross the ellipsoid; LostEnergy: energy not conserved; LostSteps: MAX_STEPS reached
+  enum class Outcome { Free, Scattered, LostEnergy, LostSteps };
+
+  Input input;
+  GasBuffer gas;
+  std::unique_ptr<MoleculeTarget> moleculeTarget;
+  std::unique_ptr<LinkedCell> linkedcell;
+  std::unique_ptr<Force> force;
+  Interactions interactions;
+
+  double mu = 0.0;            // reduced mass, amu
+  double a, b, c;             // ellipsoid axes
+  double bmax;                // maximal impact parameter
+
+  void setInteractions();
+  void geometricEllipsoid();
+  void calculateCCS();
+
+  bool setup(RandomNumber &random, Probe &probe) const;
+  Outcome run(const Probe &initial, double &cosChi) const;
+  double kineticEnergy(const Probe &probe) const;
 };
 
-#endif 
+#endif // MASSCCS_V1_SYSTEM_H

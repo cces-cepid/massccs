@@ -15,190 +15,48 @@
  */
 
 #include "headers/GasBuffer.h"
+#include <stdexcept>
 
-GasBuffer::GasBuffer(int gas_buffer_flag) {
-
-if (gas_buffer_flag == 1) {
-  natoms = 1;
-  gas_type = "He";
-} else if (gas_buffer_flag == 2) {
-  natoms = 3; 
-  gas_type = "N2";
-} else if (gas_buffer_flag == 3) {
-  natoms = 3; 
-  gas_type = "CO2";
-} else if (gas_buffer_flag == 4) {
-  natoms = 1; 
-  gas_type = "Ar";
-} else if (gas_buffer_flag == 5) {
-  natoms = 1;
-  gas_type = "co2";
+GasBuffer::GasBuffer(unsigned int gas_buffer_flag) {
+  switch (gas_buffer_flag) {
+  case 1:
+    gas_type = "He";
+    mass = 4.0026;
+    break;
+  case 2:
+    gas_type = "N2";
+    linear = true;
+    outerMass = 14.007;
+    mass = 2.0 * outerMass;
+    outerCharge = -0.4825;
+    centralCharge = 0.965;
+    halfLength = 0.5488;
+    break;
+  case 3:
+    // force field parameters of Harris and Yung (1995)
+    // site  epsilon (K)  epsilon (kcal/mol)  sigma (A)  q(e)
+    //  C     28.129         0.055            2.757    0.6512
+    //  O     80.507         0.159            3.033   -0.3256
+    // bond distance C-O 1.149 A
+    gas_type = "CO2";
+    linear = true;
+    centralLJ = true;
+    outerMass = 15.999;
+    mass = 2.0 * outerMass + 12.011;
+    outerCharge = -0.3256;
+    centralCharge = 0.6512;
+    halfLength = 1.149;
+    break;
+  case 4:
+    gas_type = "Ar";
+    mass = 39.948;
+    break;
+  case 5:
+    gas_type = "co2";
+    mass = 44.0098;
+    break;
+  default:
+    throw std::invalid_argument("unknown buffer gas");
+  }
+  inertia = 2.0 * outerMass * halfLength * halfLength;
 }
-
-x = new double[natoms];
-y = new double[natoms];
-z = new double[natoms];
-vx = new double[natoms];
-vy = new double[natoms];
-vz = new double[natoms];
-q = new double[natoms];
-m = new double[natoms];
-eps = new double[natoms];
-sig = new double[natoms];
-atomName = new string[natoms];
-
-gas_properties();
-
-rcm[0] = 0.0;
-rcm[1] = 0.0;
-rcm[2] = 0.0;
-
-}
-
-void GasBuffer::gas_properties() {
-
-if (gas_type == "He") {
-  x[0] = 0.0;
-  y[0] = 0.0;
-  z[0] = 0.0;
-  vx[0] = 0.0;
-  vy[0] = 0.0;
-  vz[0] = 0.0;
-  q[0] = 0.0;
-  m[0] = 4.0026;
-  eps[0] = 0.0309008;
-  sig[0] = 3.043;
-  atomName[0] = "He";
-  mass = m[0];
-  d = 0.0;
-} else if (gas_type == "N2") {
-  // nitrogen 1
-  x[0] = 0.0;
-  y[0] = 0.0;
-  z[0] = 0.5488;
-  // dummy
-  x[1] = 0.0;
-  y[1] = 0.0;
-  z[1] = 0.0;
-  // nitrogen 2
-  x[2] = 0.0;
-  y[2] = 0.0;
-  z[2] = -0.5488;   
-  vx[0] = 0.0;
-  vy[0] = 0.0;
-  vz[0] = 0.0;
-  vx[1] = 0.0;
-  vy[1] = 0.0;
-  vz[1] = 0.0;
-  vx[2] = 0.0;
-  vy[2] = 0.0;
-  vz[2] = 0.0;
-  q[0] = -0.4825;
-  q[1] = 0.965; 
-  q[2] = -0.4825; 
-  m[0] = 14.007;
-  m[1] = 0.0;
-  m[2] = 14.007;  
-  eps[0] = 1.0;
-  eps[1] = 0.0;
-  eps[2] = 1.0;
-  sig[0] = 0.0;
-  sig[1] = 0.0;
-  sig[2] = 0.0;
-  atomName[0] = "N_1";
-  atomName[1] = "Dummy";
-  atomName[2] = "N_2";
-  mass = m[0] + m[1] + m[2];
-  d = abs(z[0]-z[2]);
-  //polarizability (axial)  = 2.19609742e-30 in m3
-  //polarizability (radial) = 1.51148405e-30 in m3
-  alpha_radial = 2.19609742; 
-  alpha_axial = 1.51148405;
-  alpha_radial *= ALPHA_TO_KCAL_MOL;
-  alpha_axial *= ALPHA_TO_KCAL_MOL;
-} else if (gas_type == "CO2") {
-  // force field parameter of Harris and Yung (1995)
-  // site  epilson (K) epsilon (kcal/mol)  sigma (A)  q(e)
-  //  C     28.129         0.055            2.757    0.6512    
-  //  O     80.507         0.159            3.033   -0.3256
-  // bond distance C-O 1.149 A
-  // force field parameter TraPPE
-  // site  epsilon (K)  epsilon (kcal/mol)  sigma (A)  q(e) 
-  //  C     27.0         0.05465417553510929  2.80    0.70
-  //  O     79.0         0.1569881432323568 3.05   -0.35
-  // bond distance C-O 1.16 A
-  // force field parameter Zhang <- not convergence of results never choice
-  // site  epsilon (K)  epsilon (kcal/mol)  sigma (A)  q(e)
-  //  C     28.845      0.05732054419667509 2.7918    0.5888
-  //  O     82.656      0.1642533160381479  3.0000   -0.2944
-  // bond distance C-O 1.163 A
-  //oxygen 1
-  x[0] = 0.0;
-  y[0] = 0.0;
-  z[0] = 1.149;
-  // carbon
-  x[1] = 0.0;
-  y[1] = 0.0;
-  z[1] = 0.0;
-  // oxygen 2
-  x[2] = 0.0;
-  y[2] = 0.0;
-  z[2] = -1.149;
-  vx[0] = 0.0;
-  vy[0] = 0.0;
-  vz[0] = 0.0;
-  vx[1] = 0.0;
-  vy[1] = 0.0;
-  vz[1] = 0.0;
-  vx[2] = 0.0;
-  vy[2] = 0.0;
-  vz[2] = 0.0;
-  q[0] = -0.3256; // qO1
-  q[1] = 0.6512;  // qC
-  q[2] = -0.3256; // qO2
-  m[0] = 15.999;
-  m[1] = 12.011;
-  m[2] = 15.999;
-  eps[0] = 0.159; 
-  eps[1] = 0.055; 
-  eps[2] = 0.159; 
-  sig[0] = 3.033; 
-  sig[1] = 2.757; 
-  sig[2] = 3.033; 
-  atomName[0] = "O1";
-  atomName[1] = "C_";
-  atomName[2] = "O2";
-  mass = m[0] + m[1] + m[2];
-  d = abs(z[0]-z[2]);
-} else if (gas_type == "Ar") {
-  x[0] = 0.0;
-  y[0] = 0.0;
-  z[0] = 0.0;
-  vx[0] = 0.0;
-  vy[0] = 0.0;
-  vz[0] = 0.0;
-  q[0] = 0.0;
-  m[0] = 39.948;
-  eps[0] = 0.185;
-  sig[0] = 3.446;
-  atomName[0] = "Ar";
-  mass = m[0];
-  d = 0.0;
-} else if (gas_type == "co2") {
-  x[0] = 0.0;
-  y[0] = 0.0;
-  z[0] = 0.0;
-  vx[0] = 0.0;
-  vy[0] = 0.0;
-  vz[0] = 0.0;
-  q[0] = 0.0;
-  m[0] = 44.0098;
-  eps[0] = 0.4008;
-  sig[0] = 4.444;
-  atomName[0] = "co2";
-  mass = m[0];
-  d = 0.0;
-}
-
-
-} 

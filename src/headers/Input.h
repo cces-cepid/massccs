@@ -17,32 +17,15 @@
 #ifndef MASSCCS_V1_INPUT_H
 #define MASSCCS_V1_INPUT_H
 
-#include <fstream>
-#include <iostream>
-#include <map>
-#include <stdexcept>
 #include <string>
-
-#include "../rapidjson/document.h"
-#include "Constants.h"
-#include "omp.h"
-
-using namespace std;
 
 class Input {
 private:
-  string equipotential_str, gas_buffer_str, short_range_str, long_range_str, long_range, polarizability_str;
-  rapidjson::Value atomicParameters;
-  rapidjson::Document d;
-  
-  void parseFile(char const *input);
-
-  void readInputFile(char const *input);
-
-  void checkInput(string option, int type);
+  std::string equipotential_str, gas_buffer_str, short_range_str, long_range_str, long_range, polarizability_str;
 
 public:
-  explicit Input(char const *argv);
+  // throws std::runtime_error when an option is not valid
+  explicit Input(char const *input);
 
   void printReadInput();
 
@@ -50,13 +33,13 @@ public:
   unsigned int nIter;                // numbers of ccs calculations     
   unsigned int seed;                 // seed       
   unsigned int nthreads;             // numbers of threads, default use all
-  string targetFilename;             // molecule target
-  string user_ff;                    // user force field
+  std::string targetFilename;             // molecule target
+  std::string user_ff;                    // user force field
   unsigned int user_ff_flag;         // yes = 1 and not = 0, default is not 
   double dt;                         // time step in fs
   double temperatureTarget;          // temperature in Kelvin
   double skin;                       // skin of linked-cell size
-  unsigned int gas_buffer_flag;      // He = 1, N2 = 2, CO2 = 3 and Ar = 4
+  unsigned int gas_buffer_flag;      // He = 1, N2 = 2, CO2 = 3, Ar = 4 and co2 (one site) = 5
   unsigned int polarizability_flag;  // yes = 1 and not = 0
   unsigned int equipotential_flag;   // yes = 1 and not = 0
   unsigned int short_range_cutoff;   // yes = 1 and not = 0 for cut lennard-jones interacion

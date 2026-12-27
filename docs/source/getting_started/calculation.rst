@@ -9,7 +9,7 @@ The structure may be downloaded from the `Protein Data Bank <https://www.rcsb.or
 
    wget https://files.rcsb.org/download/1ubq.pdb
 
-MassCCS support molecule file in ``PQR`` and ``XYZ-like`` format. 
+MassCCS support molecule file in ``PQR``, ``XYZ-like`` and ``MFJ`` (MOBCAL) format. In PQR files only the ``ATOM`` records are read. 
 
 Before calculating the CCS by the MassCCS software, it is necessary to assign partial charges 
 to the atoms of the PDB structure file. To address this issue, we can use the `PDB2PQR <http://pdb2pqr.sourceforge.net/>`_ 
@@ -33,7 +33,7 @@ It is necessary to use the following input parameter file, in json format, to ru
    :caption: input.json
 
    {   
-        "targetFileName": "1ubq.pqr",   # Input structure file name in PQR format
+        "targetFileName": "inputs/molecules/1ubq.pqr",   # Input structure file name in PQR format
         "numberProbe" : 10000,          # number of trajectories calculations per CCS integral
         "nIter" : 10,                   # number of CCS of Monte Carlo integration
         "seed" : 2104,                  # random seed
@@ -56,7 +56,10 @@ Run Simulation
 To run the simulation execute the following command: ::
 
     cd .. # need to execute massccs from root dir
-    ./build/massccs ./input.json
+    ./build/massccs inputs/configs/input.json > results/1ubq_He.log
+
+The structures are in ``inputs/molecules``, the force fields in ``inputs/force_fields`` and the parameter files in ``inputs/configs``.
+The paths inside the json file are relative to the directory where ``massccs`` is executed.
 
 If your structure is in PQR or XYZ format is only necessary include in the input.json file and run the simulation.
 
@@ -65,7 +68,7 @@ Output
 
 We run this exemple (ubquitin) on CPU consisting of a Dual Intel Xeon E5-2630 v3 processor with 4 cores each and AVX2, running at 2.4 GHz.
 
-The ouput printed on screen is:
+The output, printed on screen when it is not redirected to a file, is:
 
 .. code-block:: text
    :caption: simulation parameters

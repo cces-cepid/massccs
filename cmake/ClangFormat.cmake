@@ -36,5 +36,5 @@ if(CLANG_FORMAT)
     COMMENT "Checking format compliance"
   )
 else()
-  message("warning: clang-format not found on the system")
+  message(STATUS "clang-format not found: the targets format and check-format are not available")
 endif()

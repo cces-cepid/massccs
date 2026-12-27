@@ -17,81 +17,54 @@
 #ifndef MASSCCS_V1_MOLECULETARGET_H
 #define MASSCCS_V1_MOLECULETARGET_H
 
-#include "MoleculeTarget.h"
-#include "GasBuffer.h"
-#include <cmath>
-#include <vector>
-#include <iomanip>
-#include <sstream>
 #include <string>
-#include "Math.h"
-#include <algorithm>
 #include <vector>
-#include <fstream>
-#include <stdio.h>
-#include <cstring>
-#include <iostream>
 
-using namespace std;
-
+/*
+ * Target molecule: atoms with their force field parameters, centered at the center of mass and
+ * oriented along the principal axes of inertia. Invalid files throw std::runtime_error.
+ */
 class MoleculeTarget {
-private:
-  string filename;
-  string extension;
-  string user_ff;
-  unsigned int gas_buffer_flag;
-  unsigned int user_ff_flag;
-  unsigned int force_type;
-  void readXYZfile(string &filename);
-  void readPQRfile(string &filename);
-  void readMFJfile(string &filename);
-  void readUserFF(string &user_ff);
-  void defaultFF();
-  void calculateCenterOfMass(double(&)[3]);
-  void moveToCenterOfMass(double[3]);
-  void calculateMoleculeRadius();
-  void orientateMolecule();
-  void setInertia();
-  void getEigenvalues(double[3][3], double(&)[3]);
-  void getEigenvectors(double[3][3], double[3], double(&)[3][3]);
-  double delta(int, int);
-  double inertia[3][3];
-  double inertiaValues[3];
-  double inertiaVectors[3][3];
-  vector<double> assignedParameter(string chemical);
-  string elementChem(int amui);
-  void printFF();
-  unsigned int nparameters;
-  string *user_atomName;
-  double *user_m;
-  double *user_eps;
-  double *user_sig;
-  bool diagonal; 
-
-  void print();
-
 public:
-  MoleculeTarget(string &filename, unsigned int gas_buffer_flag, string &user_ff, unsigned int user_ff_flag, unsigned int force_type);
+  MoleculeTarget(const std::string &filename, unsigned int gas_buffer_flag, const std::string &user_ff,
+                 unsigned int user_ff_flag);
 
-  unsigned int natoms;
+  // new order of the atoms: order[i] is the current index of the atom that goes to i
+  void reorder(const std::vector<int> &order);
 
-  int *id;
-  string *atomName;
-  double *x;
-  double *y;
-  double *z;
-  double *q;
-  double *m;
-  double *eps;
-  double *sig;
-
-  double *eps_central;
-  double *sig_central;
+  int natoms = 0;
+  std::vector<std::string> atomName;
+  std::vector<double> x, y, z, q, m;
+  // Lennard-Jones coefficients 4*eps*sig^6 and 4*eps*sig^12 with the gas atoms (outer sites of
+  // the linear gases) and with the central atom of CO2 (zero for the other gases)
+  std::vector<double> lj1, lj2, lj1_central, lj2_central;
 
   double moleculeRadius = 0.0, mass = 0.0, Q = 0.0;
-  double rcm[3];
+  double maxX = 0.0, maxY = 0.0, maxZ = 0.0;
 
-  double maxX, maxY, maxZ;
+private:
+  unsigned int gas_buffer_flag;
+  unsigned int user_ff_flag;
+  double inertia[3][3];
+  double inertiaVectors[3][3];
+
+  int nparameters = 0;
+  std::vector<std::string> user_atomName;
+  std::vector<double> user_m, user_eps, user_sig;
+
+  void readXYZfile(const std::string &filename);
+  void readPQRfile(const std::string &filename);
+  void readMFJfile(const std::string &filename);
+  void readUserFF(const std::string &user_ff);
+  void defaultFF();
+  void printFF();
+  void addAtom(const std::string &type, double xi, double yi, double zi, double qi);
+  static std::string elementChem(int amui);
+
+  void moveToCenterOfMass();
+  void calculateMoleculeRadius();
+  void setInertia();
+  void print();
 };
 
 #endif // MASSCCS_V1_MOLECULETARGET_H

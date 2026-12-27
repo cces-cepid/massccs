@@ -15,1751 +15,371 @@
  */
 
 #include "headers/System.h"
+#include "headers/Constants.h"
+#include "headers/Equipotential.h"
+#include "headers/Parallel.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
 
-System::System(char *inputFilename) {
-// read the input
-double start = omp_get_wtime(); 
-input = new Input(inputFilename); 
+using namespace std;
 
-// TODO: move to Output
-input->printReadInput(); 
+System::System(const char *inputFilename) : input(inputFilename), gas(input.gas_buffer_flag) {
+  const double start = omp_get_wtime();
+  omp_set_num_threads(input.nthreads); // before any parallel region
 
-// initialize variables from input values
-nProbe = input->nProbe;                           // numbers of gas buffers 
-nIter = input->nIter;                             // numbers of CCS calculations
-seed = input->seed;                               // random number seed 
-mt = new RandomNumber(seed);
-nthreads = input->nthreads;                       // number of threads
-targetFilename = input->targetFilename;           // xyz or pqr file of molecule target 
-dt = input->dt;                                   // time step in fs 
-temperatureTarget = input->temperatureTarget;     // temperature in Kelvin
-gas_buffer_flag = input->gas_buffer_flag;         // He = 1, N2 = 2
-equipotential_flag = input->equipotential_flag; 
-skin = input->skin;                               // skin cell-size   
-short_range_cutoff = input->short_range_cutoff;   // yes = 1 and not = 0 for cut lennard-jones interacion
-lj_cutoff = input->lj_cutoff;                     // lennard-jones cutoff   
-long_range_flag =  input->long_range_flag;        // apply coulomb interaction 
-long_range_cutoff = input->long_range_cutoff;     // yes = 1 and not = 0 for cut coulomb interacion
-coul_cutoff = input->coul_cutoff;                 // coulomb cutoff
-polarizability_flag = input->polarizability_flag; // apply induced-dipole interaction
-alpha = input->alpha;                             // polarizability
-user_ff_flag = input->user_ff_flag;               // user force field
-user_ff = input->user_ff;                         // name of force field 
+  input.printReadInput();
+  setInteractions();
 
-if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-  if (short_range_cutoff == 0 && long_range_flag == 0) { 
-  // only lennard-jones interaction 
-  force_type = 1;  
-  } else if (short_range_cutoff == 1 && long_range_flag == 0) { 
-    // only lennard-jones interaction with cutoff
-    force_type = 2;  
-  } else if (short_range_cutoff == 0 && polarizability_flag == 1 && long_range_cutoff == 0) {
-    // lennard-jones and induced-dipole interactions
-    force_type = 3;  
-  } else if (short_range_cutoff == 1 && polarizability_flag == 1 && long_range_cutoff == 1) {
-    // lennard-jones and induced-dipole interactions with cutoff
-    force_type = 4;  
-  } else {
-  force_type = 2;
-  }
-} else if (gas_buffer_flag == 2 || gas_buffer_flag == 3){
-  if (short_range_cutoff == 0 && long_range_flag == 0 && polarizability_flag == 0) { 
-  // only lennard-jones interaction 
-  force_type = 1;  
-  } else if (short_range_cutoff == 1 && long_range_flag == 0 && polarizability_flag == 0) { 
-    // only lennard-jones interaction with cutoff
-    force_type = 2;  
-  } else if (short_range_cutoff == 0 && long_range_flag == 1 && long_range_cutoff == 0 && polarizability_flag == 0) {
-    // lennard-jones and coulomb interactions
-    force_type = 3;  
-  } else if (short_range_cutoff == 1 && long_range_flag == 1 && long_range_cutoff == 1 && polarizability_flag == 0) {
-    // lennard-jones and coulomb interactions with cutoff
-    force_type = 4;  
-  } else if (short_range_cutoff == 0 && long_range_flag == 1 && long_range_cutoff == 0 && polarizability_flag == 1) {
-    // lennard-jones, coulomb and induced-dipole interactions 
-    force_type = 5;  
-  } else if (short_range_cutoff == 1 && long_range_flag == 1 && long_range_cutoff == 1 && polarizability_flag == 1) {
-    // lennard-jones, coulomb and induced-dipole interactions with cutoff
-    force_type = 6;  
-  } else {
-  force_type = 2;
-  }
-}
+  const double start_molecule = omp_get_wtime();
+  moleculeTarget.reset(
+      new MoleculeTarget(input.targetFilename, input.gas_buffer_flag, input.user_ff, input.user_ff_flag));
+  cout << "orientation time of molecule target: " << (omp_get_wtime() - start_molecule) << " s" << endl;
 
-// select buffer gas type
-gas = new GasBuffer(gas_buffer_flag);
-
-double start_molecule = omp_get_wtime();
-// create molecule target
-moleculeTarget = new MoleculeTarget(targetFilename, gas_buffer_flag, user_ff, user_ff_flag, force_type); 
-double end_molecule = omp_get_wtime();
-cout << "orientation time of molecule target: " << (end_molecule - start_molecule) << " s" << endl;
-
-// reduced mass
-if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-  mu = moleculeTarget->mass * gas->mass / (moleculeTarget->mass + gas->mass); 
+  // the relative motion of the gas and the target uses the reduced mass, for every buffer gas
+  mu = moleculeTarget->mass * gas.mass / (moleculeTarget->mass + gas.mass);
   cout << "target mass: " << moleculeTarget->mass << " amu" << endl;
-  cout << "gas mass: " << gas->mass << " amu" << endl;
+  cout << "gas mass: " << gas.mass << " amu" << endl;
   cout << "reduce mass: " << mu << " amu" << endl;
   cout << "charge state: " << moleculeTarget->Q << " e" << endl;
-} else if (gas_buffer_flag == 2 || gas_buffer_flag == 3) {
-  mu = gas->mass;
-  cout << "target mass: " << moleculeTarget->mass << " amu" << endl;
-  cout << "gas mass: " << gas->mass << " amu" << endl;
-  cout << "reduce mass: " << mu << " amu" << endl;
-  cout << "charge state: " << moleculeTarget->Q << " e" << endl;
-  Inertia = 0.0;
-  for (int i = 0; i < gas->natoms; i++) {
-    Inertia += gas->m[i] * pow(gas->z[i],2);
+
+  const double start_ellipsoid = omp_get_wtime();
+  if (input.equipotential_flag == 1) {
+    const Equipotential equipotential(*moleculeTarget, gas, interactions, input.temperatureTarget, mu);
+    a = equipotential.a;
+    b = equipotential.b;
+    c = equipotential.c;
+  } else {
+    geometricEllipsoid();
   }
-  d_bond = gas->d;
-}	
+  cout << "Ellipsoid axis length: " << a << "  " << b << "  " << c << "  Ang" << endl;
+  cout << "ellipsoid calculation time: " << (omp_get_wtime() - start_ellipsoid) << " s" << endl;
 
-// convert alpha units to kcal/mol
-alpha *= ALPHA_TO_KCAL_MOL;
+  bmax = max(max(a, b), c);
+  cout << "maximal impact parameter: " << bmax << " Ang" << endl;
 
-double start_ellipsoid = omp_get_wtime();
-if (equipotential_flag == 1) {
-  equipotential = new Equipotential(moleculeTarget, gas, polarizability_flag, temperatureTarget, mu, alpha, gas_buffer_flag);
-  a = equipotential->a;
-  b = equipotential->b;
-  c = equipotential->c;
-  cout << "ellipsoid axis length: " << a << "  "<< b << "  "<< c << "  Ang" << endl;
-} else geometric_ellipsoid();
-  
-double end_ellipsoid = omp_get_wtime();
-cout << "ellipsoid calculation time: " << (end_ellipsoid - start_ellipsoid) << " s" << endl;
+  const double start_linked_cell = omp_get_wtime();
+  linkedcell.reset(new LinkedCell(*moleculeTarget, a, b, c, input.lj_cutoff + input.skin,
+                                  interactions.finite() ? interactions.range() : 0.0));
+  cout << "linked-cell calculation time: " << (omp_get_wtime() - start_linked_cell) << " s" << endl;
 
-bmax = max(max(a,b),c); // maximal impact parameter
- 
-cout << "maximal impact parameter: " << bmax << " Ang" << endl;
-
-// create the linked cell list
-double start_linked_cell = omp_get_wtime();
-linkedcell = new LinkedCell(moleculeTarget, a, b, c, lj_cutoff, skin, long_range_flag, long_range_cutoff, coul_cutoff, gas_buffer_flag);
-double end_linked_cell = omp_get_wtime(); 
-cout << "linked-cell calculation time: " << (end_linked_cell - start_linked_cell) << " s" << endl;
-
-// simulation box length
-lx = 0.5*linkedcell->lx;
-ly = 0.5*linkedcell->ly;
-lz = 0.5*linkedcell->lz;
-
-// loop over iterations
-int Niter = nIter;
-int Ntraj = nProbe;
-double dOmega, Omega, Omega2;
-int Nfree, Nscatter, Nlost;
-
-Omega = 0.0;
-Omega2 = 0.0;
-
-dOmega = 0.0;
-Nscatter = 0;
-Nfree = 0;
-Nlost = 0;
-
-double start_ccs = omp_get_wtime();
-
-double *dOmega_vec;
-double *rnd_vec1, *rnd_vec2, *rnd_vec3, *rnd_vec4, *rnd_vec5;
-double *rnd_vec6, *rnd_vec7, *rnd_vec8, *rnd_vec9;
-int *Nscatter_vec;
-int *Nfree_vec;
-int *Nlost_vec;
-
-dOmega_vec = new double [Niter * Ntraj]();
-Nscatter_vec = new int [Niter * Ntraj]();
-Nfree_vec = new int [Niter * Ntraj]();
-Nlost_vec = new int [Niter * Ntraj]();
-rnd_vec1 = new double [Niter * Ntraj]();
-rnd_vec2 = new double [Niter * Ntraj]();
-rnd_vec3 = new double [Niter * Ntraj]();
-rnd_vec4 = new double [Niter * Ntraj]();
-rnd_vec5 = new double [Niter * Ntraj]();
-rnd_vec6 = new double [Niter * Ntraj]();
-rnd_vec7 = new double [Niter * Ntraj](); 
-rnd_vec8 = new double [Niter * Ntraj]();
-rnd_vec9 = new double [Niter * Ntraj](); 
-
-
-#pragma omp simd
-for (int j = 0; j < Niter * Ntraj; j++) {
-  rnd_vec1[j] = sqrt(bmax * bmax * mt->getRandomNumber()); // impact parameters vector
-  rnd_vec2[j] = mt->getRandomNumber();
-  rnd_vec3[j] = mt->getRandomNumber();
-  rnd_vec4[j] = mt->getRandomNumber();
-  rnd_vec5[j] = mt->getRandomNumber();
-  if (gas_buffer_flag == 2 || gas_buffer_flag == 3) {
-   rnd_vec6[j] = mt->getRandomNumber();
-   rnd_vec7[j] = mt->getRandomNumber();
-   rnd_vec8[j] = mt->getRandomNumber();
-   rnd_vec9[j] = mt->getRandomNumber();
-  }
+  force.reset(new Force(*moleculeTarget, *linkedcell, gas, interactions));
+  calculateCCS();
+  cout << "Total time: " << (omp_get_wtime() - start) << " s" << endl;
 }
 
-omp_set_num_threads(nthreads);
+// interactions applied in the calculation; every combination of the options is supported
+void System::setInteractions() {
+  interactions.coulomb = gas.linear && input.long_range_flag == 1;
+  interactions.induced = input.polarizability_flag == 1;
+  interactions.shortCutoff = input.short_range_cutoff == 1;
+  interactions.longCutoff = input.long_range_cutoff == 1;
+  interactions.ljCutoff = input.lj_cutoff;
+  interactions.coulCutoff = input.coul_cutoff;
+  interactions.alpha = input.alpha * KCOUL;
 
-cout << "*********************************************************" << endl;
-cout << "Trajectory calculations " << endl;
-cout << "*********************************************************" << endl;
-if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) { 
-  // Hellium: He - atomic 
-  #pragma omp parallel for schedule(dynamic)   
-  for (int j = 0; j < Niter * Ntraj; j++) {
-    bool hit, success;
-    double chi;
-    Force *force;
-    force = new Force(moleculeTarget, linkedcell, lj_cutoff, alpha, coul_cutoff);
-    GasBuffer *gasProbe;
-    gasProbe = new GasBuffer(gas_buffer_flag);  
-
-    setup(gasProbe, hit, rnd_vec1[j],rnd_vec2[j],rnd_vec3[j],rnd_vec4[j],rnd_vec5[j],rnd_vec6[j],rnd_vec7[j],rnd_vec8[j],rnd_vec9[j]);
-
-    if (hit) {
-      run_He(gasProbe, success, chi, dt, force);
-      if (success) {
-        dOmega_vec[j] = M_PI * (1.0 - cos(chi)) * pow(bmax,2.0);
-        Nscatter_vec[j] = 1;
-      } else {
-        Nlost_vec[j] = 1;
-      }
-    } else {
-      Nfree_vec[j] = 1;
-    }
-    delete gasProbe;
-    delete force;
-  }
-} else if (gas_buffer_flag == 2) {
-  // Nitrogen: N2 - diatomic molecule
-  #pragma omp parallel for schedule(dynamic)   
-  for (int j = 0; j < Niter * Ntraj; j++) {
-    bool hit, success;
-    double chi;
-    Force *force;
-    force = new Force(moleculeTarget, linkedcell, lj_cutoff, alpha, coul_cutoff);
-    GasBuffer *gasProbe;
-    gasProbe = new GasBuffer(gas_buffer_flag);  
-
-    setup(gasProbe, hit, rnd_vec1[j],rnd_vec2[j],rnd_vec3[j],rnd_vec4[j],rnd_vec5[j],rnd_vec6[j],rnd_vec7[j],rnd_vec8[j],rnd_vec9[j]);
-
-    if (hit) {
-      run_N2(gasProbe, success, chi, dt, force);
-      if (success) {
-        dOmega_vec[j] = M_PI * (1.0 - cos(chi)) * pow(bmax,2.0);
-        Nscatter_vec[j] = 1;
-      } else {
-        Nlost_vec[j] = 1;
-      }
-    } else {
-      Nfree_vec[j] = 1;
-    }
-    delete gasProbe;
-    delete force;
-  }
-} else if (gas_buffer_flag == 3) {
-  // Carbon dioxide: CO2 - linear triatomic molecule
-  #pragma omp parallel for schedule(dynamic)   
-  for (int j = 0; j < Niter * Ntraj; j++) {
-    bool hit, success;
-    double chi;
-    Force *force;
-    force = new Force(moleculeTarget, linkedcell, lj_cutoff, alpha, coul_cutoff);
-    GasBuffer *gasProbe;
-    gasProbe = new GasBuffer(gas_buffer_flag);  
-
-    setup(gasProbe, hit, rnd_vec1[j],rnd_vec2[j],rnd_vec3[j],rnd_vec4[j],rnd_vec5[j],rnd_vec6[j],rnd_vec7[j],rnd_vec8[j],rnd_vec9[j]);
-
-    if (hit) {
-      run_CO2(gasProbe, success, chi, dt, force);
-      if (success) {
-        dOmega_vec[j] = M_PI * (1.0 - cos(chi)) * pow(bmax,2.0);
-        Nscatter_vec[j] = 1;
-      } else {
-        Nlost_vec[j] = 1;
-      }
-    } else {
-      Nfree_vec[j] = 1;
-    }
-    delete gasProbe;
-    delete force;
-  }
+  const auto cutoff = [](bool cut) { return cut ? " (with cutoff)" : " (without cutoff)"; };
+  cout << "Interactions applied             : Lennard-Jones" << cutoff(interactions.shortCutoff);
+  if (interactions.coulomb) cout << ", coulomb" << cutoff(interactions.longCutoff);
+  if (interactions.induced) cout << ", induced dipole" << cutoff(interactions.longCutoff);
+  cout << endl;
+  if (!gas.linear && input.long_range_flag == 1)
+    cout << "NOTE: the one site gas " << gas.gas_type << " has no charges, so there is no coulomb interaction" << endl;
 }
 
-int count = 0;
-for (int i = 0; i < Niter; i++) {
-  dOmega = 0.0;
-  Nscatter = 0.0;
-  Nfree = 0.0;
-  Nlost = 0.0;
-
-  for (int j = 0; j < Ntraj; j++) {
-    dOmega += dOmega_vec[count];
-    Nscatter += Nscatter_vec[count];
-    Nfree += Nfree_vec[count];
-    Nlost += Nlost_vec[count];
-    count++;
-  }
-  Omega += 1.0/(float(Nscatter + Nfree))*dOmega;
-  Omega2 += pow(1.0/(float(Nscatter + Nfree))*dOmega,2.0);
-  printf("Ntraj: %i\n",Ntraj);
-  printf("Nfree: %i\n",Nfree);
-  printf("Nscatter: %i\n",Nscatter);
-  printf("Nlost: %i\n",Nlost);
-  printf("omega: %g\n",1.0/(float(Nscatter + Nfree))*dOmega);
-}
-  
-double end_ccs = omp_get_wtime();
-cout << "CCS time: " << (end_ccs - start_ccs) << " s" << endl;
-  
-// average CCS
-CCS_ave = Omega/Niter;
-double sig2;
-sig2 = Omega2/Niter - pow(CCS_ave,2.0);
-CCS_err = sqrt(sig2/float(Niter));
-
-cout << "*********************************************************" << endl;
-cout << "average value of CCS = " << CCS_ave << " Ang^2" << endl;
-cout << "error value of CCS = " << CCS_err << " Ang^2" << endl;
-
-double end = omp_get_wtime();
-cout << "Total time: " << (end - start) << " s" << endl;
-
-}
-
-System::~System() {
-  delete input;
-  delete mt;
-  delete moleculeTarget;
-  delete gas;
-  if(equipotential_flag) delete equipotential;
-  delete linkedcell;
-}
-
-// Helium gas dynamics
-void System::run_He(GasBuffer *gasProbe, bool &success, double &chi, double time_step, Force *force) {
-double dt = time_step;
-double Ei, Ef, dE, E;
-double Ui, Ki, dK, dU;
-double Up, Ek;
-vector<double> ri(3), rf(3), rcm_i(3);
-vector<double> rcm_new(3), rcm_old(3),vcm_new(3),vcm_old(3);
-vector<double> vcm_i(3), vcm_f(3);
-vector<double> f(3), fi(3);
-vector<double> rcm(3), vcm(3);
-
-int maxTries = 8;
-int trajTries = 0;
-double theta_max = 1.5 * M_PI; // maximal angular displacement
-double dtheta = 0.0;
-int stepcount;
-stepcount = 0;
-
-// copy center mass position and velocities
-rcm[0] = gasProbe->x[0];
-rcm[1] = gasProbe->y[0];
-rcm[2] = gasProbe->z[0];
-vcm[0] = gasProbe->vx[0];
-vcm[1] = gasProbe->vy[0];
-vcm[2] = gasProbe->vz[0];
-
-rcm_i = rcm;
-vcm_i = vcm;
-rcm_old = rcm_i;
-vcm_old = vcm_i;
-
-rcm_new = rcm;
-
-if (force_type == 1) {
-  force->lennardjones(gasProbe,0,f,Up);
-} else if (force_type == 2) {
-  force->lennardjones_LC(gasProbe,0,f,Up);
-} else if (force_type == 3) {
-  force->lennardjones_induced_dipole(gasProbe,0,f,Up);
-} else if (force_type == 4) {
-  force->lennardjones_induced_dipole_LC(gasProbe,0,f,Up);
-}
-
-fi = f;
-Ek = KineticEnergy(mu,vcm);
-Ei = Up + Ek;
-
-vector<double> ur(3);
-double r;
-double tmp, dH;
-tmp = 0.0;
-int t;
-t = 1;
-
-while (trajTries < maxTries && maxTries < 10) {
-  
-  if (stepcount == 0) {
-    // initial conditions;
-    vcm = vcm_i;
-    rcm = rcm_i;
-    rcm_old = rcm_i;
-    gasProbe->x[0] = rcm_i[0];
-    gasProbe->y[0] = rcm_i[1];
-    gasProbe->z[0] = rcm_i[2];
-    gasProbe->vx[0] = vcm_i[0];
-    gasProbe->vy[0] = vcm_i[1];
-    gasProbe->vz[0] = vcm_i[2];
-    f = fi;  
-    dtheta = 0.0;
-    t = 1;
-    tmp = 0.0;
-  }
-
-  // first-half verlet integration     
-  for (int i = 0; i < 3; i++) {
-    vcm[i] += 0.5*dt/mu*f[i]*KCALMOLANGAMU_TO_ANGFS2;
-    rcm[i] += dt*vcm[i];
-  }  
-      
-  // update gas buffer positions and velocities
-  gasProbe->x[0] = rcm[0];
-  gasProbe->y[0] = rcm[1];
-  gasProbe->z[0] = rcm[2];
-  gasProbe->vx[0] = vcm[0];
-  gasProbe->vy[0] = vcm[1];
-  gasProbe->vz[0] = vcm[2];
-
-  // calculate angular displacement
-  rcm_new = rcm;
-  dtheta += anglevec(rcm_new,rcm_old);
-  rcm_old = rcm_new;
-
-  // calculate force
-  if (force_type == 1) {
-   force->lennardjones(gasProbe,0,f,Up);
-  } else if (force_type == 2) {
-   force->lennardjones_LC(gasProbe,0,f,Up);
-  } else if (force_type == 3) {
-   force->lennardjones_induced_dipole(gasProbe,0,f,Up);
-  } else if (force_type == 4) {
-   force->lennardjones_induced_dipole_LC(gasProbe,0,f,Up);
-  } 
-
-  // second-half verlet integration     
-  for (int i = 0; i < 3; i++) {
-    vcm[i] += 0.5*dt/mu*f[i]*KCALMOLANGAMU_TO_ANGFS2;
-  }
-
-  // update gas buffer velocities
-  gasProbe->vx[0] = vcm[0];
-  gasProbe->vy[0] = vcm[1];
-  gasProbe->vz[0] = vcm[2];
-  
-  stepcount++;
-
-  if (dtheta > theta_max) {
-    trajTries++;
-    dt = time_step/(trajTries + 1);
-    stepcount = 0;
-    continue;
-  }
-    
-  // check if outside the box simulation
-  if (abs(rcm[0]) >= lx || abs(rcm[1]) >= ly || abs(rcm[2]) >= lz) {
-    // update kinetic energy
-    Ek = KineticEnergy(mu,vcm);
-    // update total energy
-    E = Up + Ek;
-    // conservation energy condition
-    dE = abs(E-Ei)/Ei*100.0;
-    if (dE > 0.5) {  
-      trajTries++;
-      maxTries++;
-      dt = time_step/(trajTries + 1);
-      stepcount = 0;
-      continue;
-    } else {
-      vcm_f = vcm;
-      chi = anglevec(vcm_i,vcm_f);
-      success = true;
-      return;
-    }
-  } else { 
-    // check if outside of the ellipsoid
-    ur[0] = rcm_new[0]/a;
-    ur[1] = rcm_new[1]/b;
-    ur[2] = rcm_new[2]/c;
-    r = Math::dotProduct(ur,ur);
-    if (r > 1.0) {
-      // update kinetic energy
-      Ek = KineticEnergy(mu,vcm);
-      // update total energy
-      E = Up + Ek;
-      // conservation energy condition
-      dE = abs(E-Ei)/Ei*100.0;
-      if (dE > 0.5) {  
-        trajTries++;
-        maxTries++;
-        dt = time_step/(trajTries + 1);
-        stepcount = 0;
-        continue;
-      } else {
-        vcm_f = vcm;
-        chi = anglevec(vcm_i,vcm_f);
-        success = true;
-        return;
-      }
-    }
-  }
-}
-
-success = false;
-return;
-}
-
-// Nitrogen molecular gas dynamics
-void System::run_N2(GasBuffer *gasProbe, bool &success, double &chi, double time_step, Force *force) {
-double dt = time_step;
-double Ei, Ef, dE, E;
-double Ui, Ki, dK, dU;
-vector<double> rcm_i(3),rcm_f(3);
-vector<double> rcm_new(3),rcm_old(3),vcm_new(3),vcm_old(3);
-vector<double> vcm_i(3),vcm_f(3);
-vector<double> f(3);
-vector<double> rcm(3),vcm(3);
-
-double Up, Ek;
-int maxTries = 8;
-int trajTries = 0;
-double theta_max = 1.5 * M_PI; // maximal angular displacement
-double dtheta = 0.0;
-int stepcount;
-stepcount = 0;
-
-int natoms = gasProbe->natoms;
-double x[natoms], y[natoms], z[natoms];
-double vx[natoms], vy[natoms], vz[natoms];
-double m[natoms];
-double M;
-
-// save local gas buffer positions and velocities
-for (int iatom = 0; iatom < natoms; iatom++) {
-  x[iatom] = gasProbe->x[iatom];
-  y[iatom] = gasProbe->y[iatom];
-  z[iatom] = gasProbe->z[iatom];
-  vx[iatom] = gasProbe->vx[iatom];
-  vy[iatom] = gasProbe->vy[iatom];
-  vz[iatom] = gasProbe->vz[iatom];
-  m[iatom] = gasProbe->m[iatom];
-}
-
-M = gasProbe->mass;
-
-// save local intial positions and velocities of buffer gas
-double xi[natoms], yi[natoms], zi[natoms];
-double vxi[natoms], vyi[natoms], vzi[natoms];
-double x_old[natoms], y_old[natoms], z_old[natoms];
-double vx_old[natoms], vy_old[natoms], vz_old[natoms];
-
-for (int iatom = 0; iatom < natoms; iatom++) {
-  xi[iatom] = x[iatom];
-  yi[iatom] = y[iatom];
-  zi[iatom] = z[iatom];
-  x_old[iatom] = xi[iatom];
-  y_old[iatom] = yi[iatom];
-  z_old[iatom] = zi[iatom];
-  vxi[iatom] = vx[iatom];
-  vyi[iatom] = vy[iatom];
-  vzi[iatom] = vz[iatom];
-  vx_old[iatom] = vxi[iatom];
-  vy_old[iatom] = vyi[iatom];
-  vz_old[iatom] = vzi[iatom];
-}
-
-// copy center mass position
-rcm[0] = gasProbe->rcm[0];
-rcm[1] = gasProbe->rcm[1];
-rcm[2] = gasProbe->rcm[2];
-
-// copy center mass velocity
-vcm[0] = gasProbe->vcm[0];
-vcm[1] = gasProbe->vcm[1];
-vcm[2] = gasProbe->vcm[2];
-
-rcm_i = rcm;
-vcm_i = vcm;
-rcm_old = rcm_i;
-vcm_old = vcm_i;
-
-rcm_new = rcm;
-
-double Up_gas;
-double f_gas[natoms][3];
-double fi_gas[natoms][3]; // initial force of buffer gas
-
-Up_gas = 0.0;
-for (int iatom = 0; iatom < natoms; iatom++) {
-  if (force_type == 1) {
-    if (iatom == 1) {
-      f[0] = 0.0;
-      f[1] = 0.0;
-      f[2] = 0.0;
-      Up = 0.0; 
-    } else {
-     force->lennardjones(gasProbe,iatom,f,Up);
-    } 
-  } else if (force_type == 2) {
-    if (iatom == 1) {
-      f[0] = 0.0;
-      f[1] = 0.0;
-      f[2] = 0.0;
-      Up = 0.0; 
-    } else {
-      force->lennardjones_LC(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 3) {
-    if (iatom == 1) {
-      force->coulomb(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 4) {
-    if (iatom == 1) {
-      force->coulomb_LC(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 5) {
-    if (iatom == 1) {
-      force->coulomb_induced_dipole_iso(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 6) {
-    if (iatom == 1) {
-      force->coulomb_induced_dipole_iso_LC(gasProbe,iatom,f,Up);
-    } else {
-      force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-    }
-  }
-    
-  Up_gas += Up;
-  f_gas[iatom][0] = f[0];
-  f_gas[iatom][1] = f[1];
-  f_gas[iatom][2] = f[2];
-  fi_gas[iatom][0] = f[0];
-  fi_gas[iatom][1] = f[1];
-  fi_gas[iatom][2] = f[2];
-}
-
-vector<double> v(3);
-Ek = 0.0;
-for (int iatom = 0; iatom < natoms; iatom++) {
-  v[0] = vx[iatom];
-  v[1] = vy[iatom];
-  v[2] = vz[iatom];
-  Ek += KineticEnergy(m[iatom],v);
-}
-
-Ki = Ek;
-Ui = Up_gas;
-
-Ei = Up_gas + Ek;
-
-double E_old, E_new;
-E_old = Ei;
-
-vector<double> ur(3);
-double r;
-
-double tmp, dH;
-tmp = 0.0;
-int t;
-t = 1;
-
-vector<double> ri(3), rj(3), vi(3), vj(3), fi(3), fj(3);
-double mi, mj, d2ij;
-
-d2ij = d_bond*d_bond;
-
-double Ek_cm, Ew_rot;
-Ek_cm = KineticEnergy(mu,vcm);
-Ew_rot = Ek - Ek_cm;
-
-while (trajTries < maxTries && maxTries < 10) {
-  
-  if (stepcount == 0) {
-    // initial conditions;
-    vcm = vcm_i;
-    rcm = rcm_i;
-    rcm_old = rcm_i;
-    gasProbe->rcm[0] = rcm[0];
-    gasProbe->rcm[1] = rcm[1];
-    gasProbe->rcm[2] = rcm[2];
-    gasProbe->vcm[0] = vcm[0];
-    gasProbe->vcm[1] = vcm[1];
-    gasProbe->vcm[2] = vcm[2];
-    for (int iatom = 0; iatom < natoms; iatom++) {
-      gasProbe->x[iatom] = xi[iatom];
-      gasProbe->y[iatom] = yi[iatom];
-      gasProbe->z[iatom] = zi[iatom];
-      gasProbe->vx[iatom] = vxi[iatom];
-      gasProbe->vy[iatom] = vyi[iatom];
-      gasProbe->vz[iatom] = vzi[iatom];
-      x[iatom] = xi[iatom];
-      y[iatom] = yi[iatom];
-      z[iatom] = zi[iatom];
-      vx[iatom] = vxi[iatom];
-      vy[iatom] = vyi[iatom];
-      vz[iatom] = vzi[iatom];
-      for (int i = 0; i < 3; i++) {
-        f_gas[iatom][i] = fi_gas[iatom][i];
-      }
-    }
-    dtheta = 0.0;
-    t = 1;
-    tmp = 0.0;
-  }
-
-  // first-half verlet integration     
-  // N2 diatomic molecule N-N
-  // nitrogen 1
-  ri[0] = x[0];
-  ri[1] = y[0];
-  ri[2] = z[0];
-  vi[0] = vx[0];
-  vi[1] = vy[0];
-  vi[2] = vz[0];
-  mi = m[0];
-  // nitrogen 2
-  rj[0] = x[2];
-  rj[1] = y[2];
-  rj[2] = z[2];
-  vj[0] = vx[2];
-  vj[1] = vy[2];
-  vj[2] = vz[2];
-  mj = m[2];
-
-  for (int i = 0; i < 3; i++) {
-    fi[i] = f_gas[0][i] + 0.5*f_gas[1][i]; // nitrogen 1 + dummy atom
-    fj[i] = f_gas[2][i] + 0.5*f_gas[1][i]; // nitrogen 2 + dummy atom
-  }   
-    
-  first_half_verlet_constrained(ri, rj, vi, vj, fi, fj, mi, mj, dt, d2ij);
-
-  // update positions and velocties
-  // nitrogen 1
-  x[0] = ri[0];
-  y[0] = ri[1];
-  z[0] = ri[2];
-  vx[0] = vi[0];
-  vy[0] = vi[1];
-  vz[0] = vi[2];
-  // nitrogen 2
-  x[2] = rj[0];
-  y[2] = rj[1];
-  z[2] = rj[2];
-  vx[2] = vj[0];
-  vy[2] = vj[1];
-  vz[2] = vj[2];
-  // update center mass position and velocity
-  for (int i = 0; i < 3; i++) {
-    rcm[i] = 0.5*(ri[i] + rj[i]);
-    vcm[i] = 0.5*(vi[i] + vj[i]);      
-  }
-  // dummy
-  x[1] = rcm[0];
-  y[1] = rcm[1];
-  z[1] = rcm[2];
-  
-  // update gas buffer positions and velocities
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    gasProbe->x[iatom] = x[iatom];
-    gasProbe->y[iatom] = y[iatom];
-    gasProbe->z[iatom] = z[iatom];
-    gasProbe->vx[iatom] = vx[iatom];
-    gasProbe->vy[iatom] = vy[iatom];
-    gasProbe->vz[iatom] = vz[iatom]; 
-  }
-
-  // calculate angular displacement
-  rcm_new = rcm;
-  dtheta += anglevec(rcm_new,rcm_old);
-  rcm_old = rcm_new;
-
-  // calculate force
-  Up_gas = 0.0;
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    if (force_type == 1) {
-      if (iatom == 1) {
-        f[0] = 0.0;
-        f[1] = 0.0;
-        f[2] = 0.0;
-        Up = 0.0; 
-      } else {
-        force->lennardjones(gasProbe,iatom,f,Up);
-      } 
-    } else if (force_type == 2) {
-      if (iatom == 1) {
-        f[0] = 0.0;
-        f[1] = 0.0;
-        f[2] = 0.0;
-        Up = 0.0; 
-      } else {
-        force->lennardjones_LC(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 3) {
-      if (iatom == 1) {
-        force->coulomb(gasProbe,iatom,f,Up); 
-      } else {
-        force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 4) {
-      if (iatom == 1) {
-        force->coulomb_LC(gasProbe,iatom,f,Up); 
-      } else {
-        force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 5) {
-      if (iatom == 1) {
-        force->coulomb_induced_dipole_iso(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 6) {
-      if (iatom == 1) {
-        force->coulomb_induced_dipole_iso_LC(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-      }
-    }  
-    Up_gas += Up;
-    f_gas[iatom][0] = f[0];
-    f_gas[iatom][1] = f[1];
-    f_gas[iatom][2] = f[2];
-  } 
-  
-  // second-half verlet integration     
-  // nitrogen 1
-  ri[0] = x[0];
-  ri[1] = y[0];
-  ri[2] = z[0];
-  vi[0] = vx[0];
-  vi[1] = vy[0];
-  vi[2] = vz[0];
-  mi = m[0];
-  // nitrogen 2
-  rj[0] = x[2];
-  rj[1] = y[2];
-  rj[2] = z[2];
-  vj[0] = vx[2];
-  vj[1] = vy[2];
-  vj[2] = vz[2];
-  mj = m[2];
-
-  for (int i = 0; i < 3; i++) {
-    fi[i] = f_gas[0][i] + 0.5*f_gas[1][i]; // nitrogen 1 + dummy atom
-    fj[i] = f_gas[2][i] + 0.5*f_gas[1][i]; // nitrogen 2 + dummy atom
-  }   
-    
-  second_half_verlet_constrained(ri, rj, vi, vj, fi, fj, mi, mj, dt);
-  // update velocities
-  vx[0] = vi[0];
-  vy[0] = vi[1];
-  vz[0] = vi[2];
-  vx[2] = vj[0];
-  vy[2] = vj[1];
-  vz[2] = vj[2];
-
-  // update center mass position and velocity
-  for (int i = 0; i < 3; i++) {
-    vcm[i] = 0.5*(vi[i] + vj[i]);      
-  }
-
-  // dummy
-  vx[1] = vcm[0];
-  vy[1] = vcm[1];
-  vz[1] = vcm[2];
-
-  // update gas buffer velocities
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    gasProbe->vx[iatom] = vx[iatom];
-    gasProbe->vy[iatom] = vy[iatom];
-    gasProbe->vz[iatom] = vz[iatom]; 
-  }
-  
-  stepcount++;
-   
-  if (dtheta > theta_max) {
-    trajTries++;
-    dt = time_step/(trajTries + 1);
-    stepcount = 0;
-    continue;
-  }
-  
-  // check if outside the box simulation
-  if (abs(rcm[0]) >= lx || abs(rcm[1]) >= ly || abs(rcm[2]) >= lz) {
-    Ek = 0.0;
-    for (int iatom = 0; iatom < natoms; iatom++) {
-      v[0] = vx[iatom];
-      v[1] = vy[iatom];
-      v[2] = vz[iatom];
-      Ek += KineticEnergy(m[iatom],v);
-    }
-    E = Up_gas + Ek;
-    dE = abs((E-Ei)/Ei)*100.0;
-    if (dE > 1.0) {
-      trajTries++;
-      maxTries++;
-      dt = time_step/(trajTries + 1);
-      stepcount = 0;
-      continue;
-    } else { 
-      vcm_f = vcm;
-      chi = anglevec(vcm_i,vcm_f);
-      success = true;
-      return;
-    }
-  } else { 
-    // check if outside of the ellipsoid
-    ur[0] = rcm_new[0]/a;
-    ur[1] = rcm_new[1]/b;
-    ur[2] = rcm_new[2]/c;
-    r = Math::dotProduct(ur,ur);
-    if (r > 1.0) {
-      Ek = 0.0;
-      for (int iatom = 0; iatom < natoms; iatom++) {
-        v[0] = vx[iatom];
-        v[1] = vy[iatom];
-        v[2] = vz[iatom];
-        Ek += KineticEnergy(m[iatom],v);
-      }
-      E = Up_gas + Ek;
-      dE = abs((E-Ei)/Ei)*100.0;
-      if (dE > 1.0) {
-        trajTries++;
-        maxTries++;
-        dt = time_step/(trajTries + 1);
-        stepcount = 0;
-        continue;
-      } else {
-        vcm_f = vcm;
-        chi = anglevec(vcm_i,vcm_f);
-        success = true;
-        return;
-      }
-    }
-  }
-}
-
-success = false;
-return;
-}
-
-// Carbon dioxide molecular gas dynamics
-void System::run_CO2(GasBuffer *gasProbe, bool &success, double &chi, double time_step, Force *force) {
-double dt = time_step;
-double Ei, Ef, dE, E;
-double Ui, Ki, dK, dU;
-vector<double> rcm_i(3),rcm_f(3);
-vector<double> rcm_new(3),rcm_old(3),vcm_new(3),vcm_old(3);
-vector<double> vcm_i(3),vcm_f(3);
-vector<double> f(3);
-vector<double> rcm(3),vcm(3);
-
-double Up, Ek;
-int maxTries = 8;
-int trajTries = 0;
-double theta_max = 1.5 * M_PI; // maximal angular displacement
-double dtheta = 0.0;
-int stepcount;
-stepcount = 0;
-
-int natoms = gasProbe->natoms;
-double x[natoms], y[natoms], z[natoms];
-double vx[natoms], vy[natoms], vz[natoms];
-double m[natoms];
-double M;
-
-// save local gas buffer positions and velocities
-for (int iatom = 0; iatom < natoms; iatom++) {
-  x[iatom] = gasProbe->x[iatom];
-  y[iatom] = gasProbe->y[iatom];
-  z[iatom] = gasProbe->z[iatom];
-  vx[iatom] = gasProbe->vx[iatom];
-  vy[iatom] = gasProbe->vy[iatom];
-  vz[iatom] = gasProbe->vz[iatom];
-  m[iatom] = gasProbe->m[iatom];
-}
-
-M = gasProbe->mass;
-
-// save local intial positions and velocities of buffer gas
-double xi[natoms], yi[natoms], zi[natoms];
-double vxi[natoms], vyi[natoms], vzi[natoms];
-double x_old[natoms], y_old[natoms], z_old[natoms];
-double vx_old[natoms], vy_old[natoms], vz_old[natoms];
-
-for (int iatom = 0; iatom < natoms; iatom++) {
-  xi[iatom] = x[iatom];
-  yi[iatom] = y[iatom];
-  zi[iatom] = z[iatom];
-  x_old[iatom] = xi[iatom];
-  y_old[iatom] = yi[iatom];
-  z_old[iatom] = zi[iatom];
-  vxi[iatom] = vx[iatom];
-  vyi[iatom] = vy[iatom];
-  vzi[iatom] = vz[iatom];
-  vx_old[iatom] = vxi[iatom];
-  vy_old[iatom] = vyi[iatom];
-  vz_old[iatom] = vzi[iatom];
-}
-
-// copy center mass position
-rcm[0] = gasProbe->rcm[0];
-rcm[1] = gasProbe->rcm[1];
-rcm[2] = gasProbe->rcm[2];
-
-// copy center mass velocity
-vcm[0] = gasProbe->vcm[0];
-vcm[1] = gasProbe->vcm[1];
-vcm[2] = gasProbe->vcm[2];
-
-rcm_i = rcm;
-vcm_i = vcm;
-rcm_old = rcm_i;
-vcm_old = vcm_i;
-
-rcm_new = rcm;
-
-double Up_gas;
-double f_gas[natoms][3];
-double fi_gas[natoms][3]; // initial force of buffer gas
-
-Up_gas = 0.0;
-for (int iatom = 0; iatom < natoms; iatom++) {
-  if (force_type == 1) {
-    if (iatom == 1) {
-      force->lennardjones_CO2(gasProbe,iatom,f,Up);
-    } else {
-     force->lennardjones(gasProbe,iatom,f,Up);
-    } 
-  } else if (force_type == 2) {
-    if (iatom == 1) {
-      force->lennardjones_LC_CO2(gasProbe,iatom,f,Up);
-    } else {
-      force->lennardjones_LC(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 3) {
-    if (iatom == 1) {
-      force->lennardjones_coulomb_CO2(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 4) {
-    if (iatom == 1) {
-      force->lennardjones_coulomb_CO2(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 5) {
-    if (iatom == 1) {
-      force->lennardjones_coulomb_induced_dipole_iso_CO2(gasProbe,iatom,f,Up); 
-    } else {
-      force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-    }
-  } else if (force_type == 6) {
-    if (iatom == 1) {
-      force->lennardjones_coulomb_induced_dipole_iso_LC_CO2(gasProbe,iatom,f,Up);
-    } else {
-      force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-    }
-  }
-    
-  Up_gas += Up;
-  f_gas[iatom][0] = f[0];
-  f_gas[iatom][1] = f[1];
-  f_gas[iatom][2] = f[2];
-  fi_gas[iatom][0] = f[0];
-  fi_gas[iatom][1] = f[1];
-  fi_gas[iatom][2] = f[2];
-}
-
-vector<double> v(3);
-Ek = 0.0;
-for (int iatom = 0; iatom < natoms; iatom++) {
-  v[0] = vx[iatom];
-  v[1] = vy[iatom];
-  v[2] = vz[iatom];
-  Ek += KineticEnergy(m[iatom],v);
-}
-
-Ki = Ek;
-Ui = Up_gas;
-
-Ei = Up_gas + Ek;
-
-double E_old, E_new;
-E_old = Ei;
-
-vector<double> ur(3);
-double r;
-
-double tmp, dH;
-tmp = 0.0;
-int t;
-t = 1;
-
-vector<double> ri(3), rj(3), vi(3), vj(3), fi(3), fj(3);
-double mi, mj, d2ij;
-
-d2ij = d_bond*d_bond;
-
-double Ek_cm, Ew_rot;
-Ek_cm = KineticEnergy(mu,vcm);
-Ew_rot = Ek - Ek_cm;
-
-while (trajTries < maxTries && maxTries < 10) {
-  
-  if (stepcount == 0) {
-    // initial conditions;
-    vcm = vcm_i;
-    rcm = rcm_i;
-    rcm_old = rcm_i;
-    gasProbe->rcm[0] = rcm[0];
-    gasProbe->rcm[1] = rcm[1];
-    gasProbe->rcm[2] = rcm[2];
-    gasProbe->vcm[0] = vcm[0];
-    gasProbe->vcm[1] = vcm[1];
-    gasProbe->vcm[2] = vcm[2];
-    for (int iatom = 0; iatom < natoms; iatom++) {
-      gasProbe->x[iatom] = xi[iatom];
-      gasProbe->y[iatom] = yi[iatom];
-      gasProbe->z[iatom] = zi[iatom];
-      gasProbe->vx[iatom] = vxi[iatom];
-      gasProbe->vy[iatom] = vyi[iatom];
-      gasProbe->vz[iatom] = vzi[iatom];
-      x[iatom] = xi[iatom];
-      y[iatom] = yi[iatom];
-      z[iatom] = zi[iatom];
-      vx[iatom] = vxi[iatom];
-      vy[iatom] = vyi[iatom];
-      vz[iatom] = vzi[iatom];
-      for (int i = 0; i < 3; i++) {
-        f_gas[iatom][i] = fi_gas[iatom][i];
-      }
-    }
-    dtheta = 0.0;
-    t = 1;
-    tmp = 0.0;
-  }
-
-  // first-half verlet integration     
-  // N2 diatomic molecule N-N
-  // nitrogen 1
-  ri[0] = x[0];
-  ri[1] = y[0];
-  ri[2] = z[0];
-  vi[0] = vx[0];
-  vi[1] = vy[0];
-  vi[2] = vz[0];
-  mi = m[0];
-  // nitrogen 2
-  rj[0] = x[2];
-  rj[1] = y[2];
-  rj[2] = z[2];
-  vj[0] = vx[2];
-  vj[1] = vy[2];
-  vj[2] = vz[2];
-  mj = m[2];
-  
-  /*for (int i = 0; i < 3; i++) {
-    fi[i] = f_gas[0][i] + 0.5*f_gas[1][i]; // nitrogen 1 + dummy atom
-    fj[i] = f_gas[2][i] + 0.5*f_gas[1][i]; // nitrogen 2 + dummy atom
-  }*/   
-  for (int i = 0; i < 3; i++) {
-    fi[i] = (1.0 - m[1]/(2*M))*f_gas[0][i] + m[0]/M*f_gas[1][i] - m[1]/(2*M)*f_gas[2][i];
-    fj[i] = (1.0 - m[1]/(2*M))*f_gas[2][i] + m[0]/M*f_gas[1][i] - m[1]/(2*M)*f_gas[0][i];
-  }
-    
-  first_half_verlet_constrained(ri, rj, vi, vj, fi, fj, mi, mj, dt, d2ij);
-
-  // update positions and velocties
-  // nitrogen 1
-  x[0] = ri[0];
-  y[0] = ri[1];
-  z[0] = ri[2];
-  vx[0] = vi[0];
-  vy[0] = vi[1];
-  vz[0] = vi[2];
-  // nitrogen 2
-  x[2] = rj[0];
-  y[2] = rj[1];
-  z[2] = rj[2];
-  vx[2] = vj[0];
-  vy[2] = vj[1];
-  vz[2] = vj[2];
-  // update center mass position and velocity
-  for (int i = 0; i < 3; i++) {
-    rcm[i] = 0.5*(ri[i] + rj[i]);
-    vcm[i] = 0.5*(vi[i] + vj[i]);      
-  }
-  // dummy
-  x[1] = rcm[0];
-  y[1] = rcm[1];
-  z[1] = rcm[2];
-  vx[1] = vcm[0];
-  vy[1] = vcm[1];
-  vz[1] = vcm[2];
-
-  // update gas buffer positions and velocities
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    gasProbe->x[iatom] = x[iatom];
-    gasProbe->y[iatom] = y[iatom];
-    gasProbe->z[iatom] = z[iatom];
-    gasProbe->vx[iatom] = vx[iatom];
-    gasProbe->vy[iatom] = vy[iatom];
-    gasProbe->vz[iatom] = vz[iatom]; 
-  }
-
-  // calculate angular displacement
-  rcm_new = rcm;
-  dtheta += anglevec(rcm_new,rcm_old);
-  rcm_old = rcm_new;
-
-  // calculate force
-  Up_gas = 0.0;
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    if (force_type == 1) {
-      if (iatom == 1) {
-        force->lennardjones_CO2(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones(gasProbe,iatom,f,Up);
-      } 
-    } else if (force_type == 2) {
-      if (iatom == 1) {
-        force->lennardjones_LC_CO2(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones_LC(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 3) {
-      if (iatom == 1) {
-        force->lennardjones_coulomb_CO2(gasProbe,iatom,f,Up); 
-      } else {
-        force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 4) {
-      if (iatom == 1) {
-        force->lennardjones_coulomb_LC_CO2(gasProbe,iatom,f,Up); 
-      } else {
-        force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 5) {
-      if (iatom == 1) {
-        force->lennardjones_coulomb_induced_dipole_iso_CO2(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones_coulomb(gasProbe,iatom,f,Up);
-      }
-    } else if (force_type == 6) {
-      if (iatom == 1) {
-        force->lennardjones_coulomb_induced_dipole_iso_LC_CO2(gasProbe,iatom,f,Up);
-      } else {
-        force->lennardjones_coulomb_LC(gasProbe,iatom,f,Up);
-      }
-    }  
-    Up_gas += Up;
-    f_gas[iatom][0] = f[0];
-    f_gas[iatom][1] = f[1];
-    f_gas[iatom][2] = f[2];
-  } 
-  
-  // second-half verlet integration     
-  // nitrogen 1
-  ri[0] = x[0];
-  ri[1] = y[0];
-  ri[2] = z[0];
-  vi[0] = vx[0];
-  vi[1] = vy[0];
-  vi[2] = vz[0];
-  mi = m[0];
-  // nitrogen 2
-  rj[0] = x[2];
-  rj[1] = y[2];
-  rj[2] = z[2];
-  vj[0] = vx[2];
-  vj[1] = vy[2];
-  vj[2] = vz[2];
-  mj = m[2];
-
-  /*for (int i = 0; i < 3; i++) {
-    fi[i] = f_gas[0][i] + 0.5*f_gas[1][i]; // nitrogen 1 + dummy atom
-    fj[i] = f_gas[2][i] + 0.5*f_gas[1][i]; // nitrogen 2 + dummy atom
-  }*/
-  for (int i = 0; i < 3; i++) {
-    fi[i] = (1.0 - m[1]/(2*M))*f_gas[0][i] + m[0]/M*f_gas[1][i] - m[1]/(2*M)*f_gas[2][i];
-    fj[i] = (1.0 - m[1]/(2*M))*f_gas[2][i] + m[0]/M*f_gas[1][i] - m[1]/(2*M)*f_gas[0][i];
-  }  
-    
-  second_half_verlet_constrained(ri, rj, vi, vj, fi, fj, mi, mj, dt);
-  // update velocities
-  vx[0] = vi[0];
-  vy[0] = vi[1];
-  vz[0] = vi[2];
-  vx[2] = vj[0];
-  vy[2] = vj[1];
-  vz[2] = vj[2];
-
-  // update center mass position and velocity
-  for (int i = 0; i < 3; i++) {
-    vcm[i] = 0.5*(vi[i] + vj[i]);      
-  }
-
-  // dummy
-  vx[1] = vcm[0];
-  vy[1] = vcm[1];
-  vz[1] = vcm[2];
-
-  // update gas buffer velocities
-  for (int iatom = 0; iatom < natoms; iatom++) {
-    gasProbe->vx[iatom] = vx[iatom];
-    gasProbe->vy[iatom] = vy[iatom];
-    gasProbe->vz[iatom] = vz[iatom]; 
-  }
-  
-  stepcount++;
-   
-  if (dtheta > theta_max) {
-    trajTries++;
-    dt = time_step/(trajTries + 1);
-    stepcount = 0;
-    continue;
-  }
-  
-  // check if outside the box simulation
-  if (abs(rcm[0]) >= lx || abs(rcm[1]) >= ly || abs(rcm[2]) >= lz) {
-    Ek = 0.0;
-    for (int iatom = 0; iatom < natoms; iatom++) {
-      v[0] = vx[iatom];
-      v[1] = vy[iatom];
-      v[2] = vz[iatom];
-      Ek += KineticEnergy(m[iatom],v);
-    }
-    E = Up_gas + Ek;
-    dE = abs((E-Ei)/Ei)*100.0;
-    if (dE > 1.0) {
-      trajTries++;
-      maxTries++;
-      dt = time_step/(trajTries + 1);
-      stepcount = 0;
-      continue;
-    } else { 
-      vcm_f = vcm;
-      chi = anglevec(vcm_i,vcm_f);
-      success = true;
-      return;
-    }
-  } else { 
-    // check if outside of the ellipsoid
-    ur[0] = rcm_new[0]/a;
-    ur[1] = rcm_new[1]/b;
-    ur[2] = rcm_new[2]/c;
-    r = Math::dotProduct(ur,ur);
-    if (r > 1.0) {
-      Ek = 0.0;
-      for (int iatom = 0; iatom < natoms; iatom++) {
-        v[0] = vx[iatom];
-        v[1] = vy[iatom];
-        v[2] = vz[iatom];
-        Ek += KineticEnergy(m[iatom],v);
-      }
-      E = Up_gas + Ek;
-      dE = abs((E-Ei)/Ei)*100.0;
-      if (dE > 1.0) {
-        trajTries++;
-        maxTries++;
-        dt = time_step/(trajTries + 1);
-        stepcount = 0;
-        continue;
-      } else {
-        vcm_f = vcm;
-        chi = anglevec(vcm_i,vcm_f);
-        success = true;
-        return;
-      }
-    }
-  }
-}
-
-success = false;
-return;
-}
-
-/* 
- * Inicial position and velocity of buffer gas on ellipsoid surface
+/*
+ * CCS as the average over the trajectories of (area of the impact parameters)*(1 - cos(chi)).
+ * The trajectories that do not reach the ellipsoid count as zero; the lost ones are excluded, so
+ * a large fraction of them biases the result. Nothing is stored for each trajectory.
  */
-void System::setup(GasBuffer *gasProbe, bool &hit, double rndVal1, double rndVal2, double rndVal3, double rndVal4, 
-double rndVal5, double rndVal6, double rndVal7, double rndVal8, double rndVal9) {
-double xProbe, yProbe, zProbe, gamma, phi, theta, bi;
-vector<double> rcm(3);
-vector<double> vcm(3);
-vector<double> angles(3);
-// impact parameter
-bi = rndVal1;
+void System::calculateCCS() {
+  const long long Niter = input.nIter;
+  const long long Ntraj = input.nProbe;
+  const double area = M_PI * bmax * bmax;
 
-// define intial position of the molecule probe
-rcm[0] = bi;
-rcm[1] = 0.0;
-rcm[2] = bmax;
+  cout << "*********************************************************" << endl;
+  cout << "Trajectory calculations " << endl;
+  cout << "*********************************************************" << endl;
 
-// define intial velocity of the molecule probe
-double vi;
-vi = velGenerator(mu, temperatureTarget, rndVal2); // velocity distribution
-vcm[0] = 0.0;
-vcm[1] = 0.0;
-vcm[2] = -vi; // velocity in the z direction
+  const double start_ccs = omp_get_wtime();
 
-// rotational angles
-gamma = 2.0 * M_PI * rndVal3; // angle of 0 to 2 Pi
-phi = asin(2.0 * rndVal4 - 1.0) + 0.5*M_PI; // angle of -Pi/2 to Pi/2
-theta = 2.0 * M_PI * rndVal5; // angle of 0 to 2 Pi
-angles[0] = gamma;
-angles[1] = phi;
-angles[2] = theta;
+  struct Totals {
+    double dOmega = 0.0, dOmega2 = 0.0;
+    long long Nfree = 0, Nscatter = 0, Nenergy = 0, Nsteps = 0;
+  };
+  vector<Totals> iterations(Niter);
 
-// rotate position and velocity of molecule probe
-rotate(rcm, vcm, angles);
-
-// hit the ellipsoid
-vector<double> ur(3), uv(3), cross(3);
-double delta, lambda, l1, l2;
-
-ur[0] = rcm[0]/a;
-ur[1] = rcm[1]/b;
-ur[2] = rcm[2]/c;
-
-uv[0] = vcm[0]/a;
-uv[1] = vcm[1]/b;
-uv[2] = vcm[2]/c;
-
-cross = Math::crossProduct(ur,uv);
-delta = -Math::dotProduct(cross,cross) + Math::dotProduct(uv,uv);
-
-if (delta < 0) {
-  hit = false;
-  return;
-}
-
-lambda = - Math::dotProduct(ur,uv)/Math::dotProduct(uv,uv) - sqrt(delta)/Math::dotProduct(uv,uv);
-
-vector<double> d(3);
-
-d[0] = lambda*vcm[0];
-d[1] = lambda*vcm[1];
-d[2] = lambda*vcm[2];
-
-rcm[0] = rcm[0] + d[0];
-rcm[1] = rcm[1] + d[1];
-rcm[2] = rcm[2] + d[2];
-
-// position and velocity of center mass gas buffer
-gasProbe->rcm[0] = rcm[0];
-gasProbe->rcm[1] = rcm[1];
-gasProbe->rcm[2] = rcm[2];
-gasProbe->vcm[0] = vcm[0];
-gasProbe->vcm[1] = vcm[1];
-gasProbe->vcm[2] = vcm[2];
-
-if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-  gasProbe->x[0] = rcm[0];
-  gasProbe->y[0] = rcm[1];
-  gasProbe->z[0] = rcm[2];
-  gasProbe->vx[0] = vcm[0];
-  gasProbe->vy[0] = vcm[1];
-  gasProbe->vz[0] = vcm[2];
-} else if (gas_buffer_flag == 2 || gas_buffer_flag == 3) {
-  // angular position	
-  theta = asin(2.0 * rndVal6 - 1.0) + 0.5*M_PI; // angle of -Pi/2 to Pi/2
-  phi = 2.0*M_PI * rndVal7; // angle of 0 to 2Pi
-  // angular velocity
-  double psi, omega;
-  psi = 2.0*M_PI * rndVal8; // angle of 0 to 2Pi
-  omega = sqrt(2.0*BOLTZMANN_K * temperatureTarget / Inertia * log(1./(1.-rndVal9))) * OMEGA_TO_FS_INV; // angular velocity distribution
-  vector<double> rgas(3), wgas(3), vgas(3);
-  wgas[0] = omega * cos(psi);
-  wgas[1] = omega * sin(psi);
-  wgas[2] = 0.0;  
-   
-  rotate_gas(wgas, theta, phi);
-  int natoms = gas->natoms;
-  for (int i = 0; i < natoms; i++) {
-    rgas[0] = gasProbe->x[i];
-    rgas[1] = gasProbe->y[i];
-    rgas[2] = gasProbe->z[i];
-    rotate_gas(rgas, theta, phi);
-    gasProbe->x[i] = rgas[0];
-    gasProbe->y[i] = rgas[1];
-    gasProbe->z[i] = rgas[2];
-    vgas = Math::crossProduct(wgas,rgas);
-    gasProbe->vx[i] = vgas[0];
-    gasProbe->vy[i] = vgas[1];
-    gasProbe->vz[i] = vgas[2];  
+  // a single loop over all the iterations: the threads do not wait at the end of each one
+  #pragma omp parallel
+  {
+    vector<Totals> local(Niter); // totals of this thread, added at the end
+    #pragma omp for schedule(dynamic) nowait
+    for (long long j = 0; j < Niter * Ntraj; j++) {
+      RandomNumber random(input.seed, j); // depends on the index, not on the thread
+      Totals &total = local[j / Ntraj];
+      Probe probe;
+      double cosChi = 1.0;
+      switch (setup(random, probe) ? run(probe, cosChi) : Outcome::Free) {
+      case Outcome::Free: total.Nfree++; break;
+      case Outcome::LostEnergy: total.Nenergy++; break;
+      case Outcome::LostSteps: total.Nsteps++; break;
+      case Outcome::Scattered:
+        const double value = area * (1.0 - cosChi);
+        total.dOmega += value;
+        total.dOmega2 += value * value;
+        total.Nscatter++;
+        break;
+      }
+    }
+    #pragma omp critical
+    for (int i = 0; i < Niter; i++) {
+      iterations[i].dOmega += local[i].dOmega;
+      iterations[i].dOmega2 += local[i].dOmega2;
+      iterations[i].Nfree += local[i].Nfree;
+      iterations[i].Nscatter += local[i].Nscatter;
+      iterations[i].Nenergy += local[i].Nenergy;
+      iterations[i].Nsteps += local[i].Nsteps;
+    }
   }
 
-  // translate to ellipsoid surface
-  for (int i = 0; i < natoms; i++) {
-    gasProbe->x[i] += rcm[0];
-    gasProbe->y[i] += rcm[1];
-    gasProbe->z[i] += rcm[2];
-    gasProbe->vx[i] += vcm[0];
-    gasProbe->vy[i] += vcm[1];
-    gasProbe->vz[i] += vcm[2];
-  }     
-} 
-
-hit = true;
-return;
-}
-
-/* 
- * velocity distribution of buffer gas
- */
-double System::velDistr(double v, double m, double temperature) {
-// convert mass from au to kg
-m = m * AMU_TO_KG;
-
-// convert v from Ang/fs to m/s
-v = v * ANG_TO_M / FS_TO_S;
-
-return pow(v, 5.0) * pow((m / (2.0 * BOLTZMANN_K * temperature)), 3.0) *
-  exp(-(m * pow(v, 2.0)) / (2.0 * BOLTZMANN_K * temperature));
-}
-
-/* 
- * velocity distribution of buffer gas
- */
-double System::velGenerator(double m, double temperature, double sd) {
-//
-double v, dv;
-double sumProbability;
-
-// initialize v, dv and m
-v = 0.0; // units A/fs
-dv = 1.0E-5;
-
-// initial probability sum
-sumProbability = velDistr(v, m, temperature);
-
-while (sumProbability < sd) {
-  v += dv;
-  sumProbability += velDistr(v, m, temperature);
-}
-
-return v;
-}
-
-/* 
- * kinetic energy of buffer gas
- */
-double System::KineticEnergy(double m, vector<double> v) {
-double Ek;
-//convert from amu*ang^2*fs^-2 to kcal/mol
-return 0.5*m*Math::dotProduct(v,v)*amuAngfs2_to_KCAL_MOL;
-}
-
-double System::anglevec(vector<double> vi, vector<double> vf) {
-double t1, t2, t3, argument;
-
-t1 = Math::dotProduct(vi, vf);
-t2 = Math::vecModulus(vi);
-t3 = Math::vecModulus(vf);
-
-argument = t1 / (t2 * t3);
-
-if (fabs(argument) > 1.0)
-return 0.0;
-
-return acos(argument);
-}
-/* 
- * rotation center masss over ellipsoid surface
- */
-void System::rotate(vector<double> &r, vector<double> &v, vector<double> angles) {
-vector<double> ri(3,0);
-vector<double> vi(3,0);
-
-ri = r;
-vi = v;
-// Rz	
-r[0] = ri[0] * cos(angles[0]) - ri[1] * sin(angles[0]);
-r[1] = ri[0] * sin(angles[0]) + ri[1] * cos(angles[0]);
-r[2] = ri[2];
-
-v[0] = vi[0] * cos(angles[0]) - vi[1] * sin(angles[0]);
-v[1] = vi[0] * sin(angles[0]) + vi[1] * cos(angles[0]);
-v[2] = vi[2];
-
-ri = r;
-vi = v;
-// Ry
-r[0] = ri[0] * cos(angles[1]) + ri[2] * sin(angles[1]);
-r[1] = ri[1];
-r[2] = ri[0] * -sin(angles[1]) + ri[2] * cos(angles[1]);
-
-v[0] = vi[0] * cos(angles[1]) + vi[2] * sin(angles[1]);
-v[1] = vi[1];
-v[2] = vi[0] * -sin(angles[1]) + vi[2] * cos(angles[1]);
-
-ri = r;
-vi = v;
-// Rz	
-r[0] = ri[0] * cos(angles[2]) - ri[1] * sin(angles[2]);
-r[1] = ri[0] * sin(angles[2]) + ri[1] * cos(angles[2]);
-r[2] = ri[2];
-
-v[0] = vi[0] * cos(angles[2]) - vi[1] * sin(angles[2]);
-v[1] = vi[0] * sin(angles[2]) + vi[1] * cos(angles[2]);
-v[2] = vi[2];
-}
-
-/* 
- * rotation gas buffer
- */
-void System::rotate_gas(vector<double> &v, double theta, double phi) {
-vector<double> vi(3);
-
-vi = v;
-// Ry
-v[0] = vi[0] * cos(theta) + vi[2] * sin(theta);
-v[1] = vi[1];
-v[2] = vi[0] * -sin(theta) + vi[2] * cos(theta);
-
-vi = v;
-// Rz	
-v[0] = vi[0] * cos(phi) - vi[1] * sin(phi);
-v[1] = vi[0] * sin(phi) + vi[1] * cos(phi);
-v[2] = vi[2];
-}
-
-void System::geometric_ellipsoid() {
-double x, y, z, d;
-double xi, yi, zi, ri, ux, uy, uz;
-double maxX, maxY, maxZ;
-double ellipsoid;
-double radius;
-maxX = abs(moleculeTarget->maxX);
-maxY = abs(moleculeTarget->maxY);
-maxZ = abs(moleculeTarget->maxZ);
-d = gas->d; 
-
-if (long_range_flag == 1) {
-  radius = 2.0*coul_cutoff;
-} else {
-  radius = 2.0*lj_cutoff;
-}
-cout << "*********************************************************" << endl;
-cout << "Geometric Ellipsoid: " << endl;
-cout << "*********************************************************" << endl;
-cout << "maximal distances: " << maxX << "  "<< maxY << "  "<< maxZ << "  Ang" << endl;
-
-a = maxX + radius + skin + d;
-b = maxY + radius + skin + d;
-c = maxZ + radius + skin + d;
-
-cout << "Initial axis length: " << a << "  "<< b << "  "<< c << "  Ang" << endl;
-
-double delta = 0.01;
-
-bool outside;
-
-for (int i = 0; i < moleculeTarget->natoms; i++) {
-  xi = moleculeTarget->x[i];
-  yi = moleculeTarget->y[i];
-  zi = moleculeTarget->z[i];
-  ri = sqrt(xi*xi + yi*yi + zi*zi);
-  ux = xi/ri;
-  uy = yi/ri;
-  uz = zi/ri;
-  x = xi + (radius+d)*ux;
-  y = yi + (radius+d)*uy;
-  z = zi + (radius+d)*uz;
-
-  do {
-    ellipsoid = pow(x/a,2) + pow(y/b,2) + pow(z/c,2);
-
-    if (ellipsoid > 1.0) {
-      a += delta;
-      b += delta;
-      c += delta;
-      outside = true;
-    } else {
-      outside = false;
+  double Omega = 0.0, sum = 0.0, sum2 = 0.0;
+  long long valid = 0, lostEnergy = 0, lostSteps = 0;
+  for (long long i = 0; i < Niter; i++) {
+    const Totals &total = iterations[i];
+    const long long n = total.Nfree + total.Nscatter;
+    if (n == 0) throw runtime_error("all the trajectories were lost: reduce the time step dt");
+    if (i < MAX_PRINTED_ITER) {
+      cout << "Ntraj: " << Ntraj << endl;
+      cout << "Nfree: " << total.Nfree << endl;
+      cout << "Nscatter: " << total.Nscatter << endl;
+      cout << "Nlost: " << total.Nenergy + total.Nsteps << endl;
+      cout << "omega: " << total.dOmega / n << endl;
     }
-  } while(outside);
+
+    Omega += total.dOmega / n;
+    sum += total.dOmega;
+    sum2 += total.dOmega2;
+    valid += n;
+    lostEnergy += total.Nenergy;
+    lostSteps += total.Nsteps;
+  }
+  if (Niter > MAX_PRINTED_ITER)
+    cout << "NOTE: only the first " << MAX_PRINTED_ITER << " of " << Niter
+         << " iterations were printed; the results below use all of them" << endl;
+  cout << "CCS time: " << (omp_get_wtime() - start_ccs) << " s" << endl;
+
+  const long long lost = lostEnergy + lostSteps;
+  const double lostPercent = 100.0 * lost / (valid + lost);
+  cout << "lost trajectories: " << lost << " (" << lostPercent << " %), energy: " << lostEnergy
+       << ", steps limit: " << lostSteps << endl;
+  if (lostPercent > MAX_LOST_PERCENT)
+    cout << "WARNING: more than " << MAX_LOST_PERCENT
+         << " % of the trajectories were lost, the CCS can be biased: reduce the time step dt" << endl;
+
+  // standard error of the mean from the variance of the trajectories: unlike the deviation of
+  // the iterations, it is reliable with few iterations and also available with only one
+  const double mean = sum / valid;
+  const double error = valid > 1 ? sqrt(max(0.0, sum2 / valid - mean * mean) / (valid - 1)) : 0.0;
+  cout << "*********************************************************" << endl;
+  cout << "average value of CCS = " << Omega / Niter << " Ang^2" << endl;
+  cout << "error value of CCS = " << error << " Ang^2" << endl;
 }
 
-cout << "Ellipsoid axis length: " << a << "  "<< b << "  "<< c << "  Ang" << endl;
-}
-	
-void System::first_half_verlet_constrained(vector<double> &ri, vector<double> &rj, vector<double> &vi, vector<double> &vj,
-vector<double> fi, vector<double> fj, double mi, double mj, double dt, double d2ij) {
-double muij, delta, g;
-int it;
-vector<double> rci(3), rcj(3), vci(3), vcj(3), rcij(3), rij(3), gij(3); 
+/*
+ * Initial position on the ellipsoid surface and velocity of the gas. Returns false when the
+ * trajectory does not cross the ellipsoid.
+ */
+bool System::setup(RandomNumber &random, Probe &probe) const {
+  const auto uniform = [&]() { return random.getRandomNumber(); };
 
-muij = mi*mj/(mi+mj);
+  // impact parameter, uniform in the disk of radius bmax
+  const double bi = bmax * sqrt(uniform());
 
-for (int i = 0; i < 3; i++) {
-  vci[i] = vi[i] + 0.5*dt/mi*fi[i]*KCALMOLANGAMU_TO_ANGFS2;  // v'1(dt/2)
-  vcj[i] = vj[i] + 0.5*dt/mj*fj[i]*KCALMOLANGAMU_TO_ANGFS2;  // v'2(dt/2)
-  rci[i] = ri[i] + dt*vci[i];                                // r'1(dt) 
-  rcj[i] = rj[i] + dt*vcj[i];                                // r'2(dt)
-  rij[i] = ri[i] - rj[i];                                    // r12(0)  
-  rcij[i] = rci[i] - rcj[i];                                 // r'12(dt)  
-}  
+  // rotation Rz(theta) Ry(phi) Rz(gamma) with a uniform direction of the velocity
+  const double gamma = 2.0 * M_PI * uniform();
+  const double phi = asin(2.0 * uniform() - 1.0) + 0.5 * M_PI;
+  const double theta = 2.0 * M_PI * uniform();
+  const auto rotate = [](const Vec3 &v, double phi, double theta) {
+    const Vec3 w(v.x * cos(phi) + v.z * sin(phi), v.y, -v.x * sin(phi) + v.z * cos(phi));
+    return Vec3(w.x * cos(theta) - w.y * sin(theta), w.x * sin(theta) + w.y * cos(theta), w.z);
+  };
 
-double rc2ij,r2ij,rcijrij;
-r2ij = rij[0]*rij[0] + rij[1]*rij[1] + rij[2]*rij[2];        // r12^2(0)
-rc2ij = rcij[0]*rcij[0] + rcij[1]*rcij[1] + rcij[2]*rcij[2]; // r'12^2(dt)
-rcijrij = rcij[0]*rij[0] + rcij[1]*rij[1] + rcij[2]*rij[2];  // r'12(dt).r12(0)
+  // the flux weighted distribution v^5 exp(-m v^2/2kT) is a gamma distribution of order 3 for
+  // m v^2/2kT, that is, the sum of three exponential variables
+  // (1 - uniform is never zero, so the logarithm is finite)
+  const double energy = -log((1.0 - uniform()) * (1.0 - uniform()) * (1.0 - uniform()));
+  const double speed = sqrt(2.0 * BOLTZMANN_K * input.temperatureTarget * energy / (mu * AMU_TO_KG)) * FS_TO_S / ANG_TO_M;
 
-double determ;
-determ = rcijrij*rcijrij - r2ij*(rc2ij - d2ij);
-if (determ < 0.0) {
-  determ = 0.0;
-} 
+  probe.r = rotate({bi * cos(gamma), bi * sin(gamma), bmax}, phi, theta);
+  probe.v = rotate({0.0, 0.0, -speed}, phi, theta);
 
-double lambda;
-lambda = (rcijrij - sqrt(determ))/r2ij; // adimensional parameter
-// update position and velocities after apply first constrained
+  // intersection with the ellipsoid
+  const Vec3 ur(probe.r.x / a, probe.r.y / b, probe.r.z / c);
+  const Vec3 uv(probe.v.x / a, probe.v.y / b, probe.v.z / c);
+  const Vec3 normal = cross(ur, uv);
+  const double uv2 = dot(uv, uv);
+  const double delta = uv2 - dot(normal, normal);
+  if (delta < 0.0 || uv2 == 0.0) return false;
+  probe.r += ((-dot(ur, uv) - sqrt(delta)) / uv2) * probe.v;
 
-for (int i = 0; i < 3; i++) {
-  vi[i] = vci[i] - muij/(mi*dt)*lambda*rij[i]; // v1(dt/2)
-  vj[i] = vcj[i] + muij/(mj*dt)*lambda*rij[i]; // v2(dt/2)
-  ri[i] = rci[i] - muij/mi*lambda*rij[i];      // r1(dt)
-  rj[i] = rcj[i] + muij/mi*lambda*rij[i];      // r2(dt)
-}
-
-}
-
-void System::second_half_verlet_constrained(vector<double> ri, vector<double> rj, vector<double> &vi, vector<double> &vj,
- vector<double> fi, vector<double> fj, double mi, double mj, double dt) {
-double muij, delta, g;
-int it;
-vector<double> rij(3), vcij(3),gij(3),vci(3),vcj(3);
-
-muij = mi*mj/(mi+mj);
-
-for (int i = 0; i < 3; i++) {
-  vci[i] = vi[i] + 0.5*dt/mi*fi[i]*KCALMOLANGAMU_TO_ANGFS2; // v'1(dt)
-  vcj[i] = vj[i] + 0.5*dt/mj*fj[i]*KCALMOLANGAMU_TO_ANGFS2; // v'2(dt)
-  rij[i] = ri[i] - rj[i];                                   // r12(dt)
-  vcij[i] = vci[i] - vcj[i];                                // v'12(dt)
-} 
-double rijvcij = rij[0]*vcij[0] + rij[1]*vcij[1] + rij[2]*vcij[2];
-double r2ij = rij[0]*rij[0] + rij[1]*rij[1] + rij[2]*rij[2];
-double lambda;
-
-lambda = muij*rijvcij/r2ij;
-
-// update velocities after apply second constrained
-for (int i = 0; i < 3; i++) {
-  vi[i] = vci[i] - lambda/mi*rij[i]; // v1(dt)
-  vj[i] = vcj[i] + lambda/mj*rij[i]; // v2(dt)	
+  if (gas.linear) {
+    const double thetaGas = asin(2.0 * uniform() - 1.0) + 0.5 * M_PI;
+    const double phiGas = 2.0 * M_PI * uniform();
+    const double psi = 2.0 * M_PI * uniform();
+    // thermal angular velocity of a linear rotor, perpendicular to its axis
+    const double omega = sqrt(-2.0 * BOLTZMANN_K * input.temperatureTarget / gas.inertia * log(1.0 - uniform())) *
+                         OMEGA_TO_FS_INV;
+    probe.bond = rotate({0.0, 0.0, 2.0 * gas.halfLength}, thetaGas, phiGas);
+    probe.bondVelocity = cross(rotate({omega * cos(psi), omega * sin(psi), 0.0}, thetaGas, phiGas), probe.bond);
+  }
+  return true;
 }
 
+double System::kineticEnergy(const Probe &probe) const {
+  // translation with the reduced mass and rotation: 1/2 (m/2) |d(bond)/dt|^2
+  return 0.5 * amuAngfs2_to_KCAL_MOL *
+         (mu * dot(probe.v, probe.v) + 0.5 * gas.outerMass * dot(probe.bondVelocity, probe.bondVelocity));
+}
+
+/*
+ * Velocity Verlet trajectory of the gas, from the ellipsoid surface until it leaves it. The bond
+ * of the linear gases is constrained (RATTLE). The center of mass only depends on the total force
+ * and the bond only on the difference of the forces on the outer sites, because the central
+ * site is always at the middle.
+ *
+ * The end of a trajectory only depends on the energy conservation and on the number of steps: the
+ * angle swept around the target can not be limited, as it is almost pi without any interaction.
+ * If the energy is not conserved the trajectory is repeated from the start with half of the time step.
+ */
+System::Outcome System::run(const Probe &initial, double &cosChi) const {
+  const double tolerance = gas.linear ? 1.0 : 0.5; // energy conservation in %
+  const double bond2 = 4.0 * gas.halfLength * gas.halfLength;
+  Vec3 f0, fbond0;
+  const double Ei = force->compute(initial.r, initial.bond, f0, fbond0) + kineticEnergy(initial);
+
+  double dt = input.dt;
+  for (int retry = 0; retry <= MAX_ENERGY_RETRIES; retry++, dt *= 0.5) {
+    const double kick = 0.5 * dt / mu * KCALMOLANGAMU_TO_ANGFS2;
+    const double kickBond = gas.linear ? 0.5 * dt / gas.outerMass * KCALMOLANGAMU_TO_ANGFS2 : 0.0;
+    Probe p = initial;
+    Vec3 f = f0, fbond = fbond0;
+    double U = 0.0;
+    bool outside = false;
+
+    for (long step = 0; step < MAX_STEPS && !outside; step++) {
+      // first half
+      p.v += kick * f;
+      p.r += dt * p.v;
+      if (gas.linear) {
+        const Vec3 old = p.bond;
+        p.bondVelocity += kickBond * fbond;
+        p.bond += dt * p.bondVelocity;
+        const double old2 = dot(old, old), projection = dot(p.bond, old);
+        const double det = projection * projection - old2 * (dot(p.bond, p.bond) - bond2);
+        const double lambda = (projection - sqrt(max(det, 0.0))) / old2;
+        p.bond += -lambda * old;
+        p.bondVelocity += (-lambda / dt) * old;
+      }
+
+      U = force->compute(p.r, p.bond, f, fbond);
+
+      // second half
+      p.v += kick * f;
+      if (gas.linear) {
+        p.bondVelocity += kickBond * fbond;
+        p.bondVelocity += (-dot(p.bond, p.bondVelocity) / dot(p.bond, p.bond)) * p.bond;
+      }
+
+      const Vec3 u(p.r.x / a, p.r.y / b, p.r.z / c);
+      outside = dot(u, u) > 1.0;
+    }
+    if (!outside) return Outcome::LostSteps;
+
+    const double E = U + kineticEnergy(p);
+    cosChi = dot(initial.v, p.v) / (norm(initial.v) * norm(p.v));
+    if (isFinite(E) && isFinite(cosChi) && abs(E - Ei) <= 0.01 * tolerance * abs(Ei)) {
+      cosChi = min(1.0, max(-1.0, cosChi));
+      return Outcome::Scattered;
+    }
+  }
+  return Outcome::LostEnergy;
+}
+
+/*
+ * True when the sphere is inside of the ellipsoid of semi-axes e: the center is inside and the
+ * closest point of the surface is not closer than the radius. The closest point is
+ * e_i^2 p_i/(t + e_i^2), with t the largest root of sum (e_i p_i/(t + e_i^2))^2 = 1 (Eberly).
+ */
+static bool sphereInside(const double (&center)[3], double radius, const double (&e)[3]) {
+  const double emin = min(e[0], min(e[1], e[2]));
+  double p[3], gap[3], inside = 0.0;
+  for (int i = 0; i < 3; i++) {
+    p[i] = max(abs(center[i]), 1.0e-9); // the root is not singular out of the symmetry planes
+    gap[i] = e[i] * e[i] - emin * emin;
+    inside += p[i] * p[i] / (e[i] * e[i]);
+  }
+  if (inside >= 1.0) return false;
+
+  double lo = 0.0, hi = emin * emin; // s = t + emin^2
+  for (int iteration = 0; iteration < 100; iteration++) {
+    const double s = 0.5 * (lo + hi);
+    double g = -1.0;
+    for (int i = 0; i < 3; i++) {
+      const double term = e[i] * p[i] / (s + gap[i]);
+      g += term * term;
+    }
+    (g > 0.0 ? lo : hi) = s;
+    if (hi - lo <= 1.0e-13 * hi) break;
+  }
+  double distance2 = 0.0;
+  for (int i = 0; i < 3; i++) {
+    const double d = e[i] * e[i] * p[i] / (hi + gap[i]) - p[i];
+    distance2 += d * d;
+  }
+  return distance2 >= radius * radius;
+}
+
+void enclosingEllipsoid(const MoleculeTarget &mol, double radius, double &a, double &b, double &c) {
+  double grow = 0.0;
+  for (int i = 0; i < mol.natoms; i++) {
+    const double center[3] = {mol.x[i], mol.y[i], mol.z[i]};
+    const auto inside = [&](double extra) {
+      const double e[3] = {a + extra, b + extra, c + extra};
+      return sphereInside(center, radius, e);
+    };
+    if (inside(grow)) continue;
+    double lo = grow, step = 0.01;
+    while (!inside(grow + step)) step *= 2.0;
+    double hi = grow + step;
+    while (hi - lo > 1.0e-3) {
+      const double middle = 0.5 * (lo + hi);
+      (inside(middle) ? hi : lo) = middle;
+    }
+    grow = hi;
+  }
+  a += grow;
+  b += grow;
+  c += grow;
+}
+
+void System::geometricEllipsoid() {
+  // Starting farther than needed only adds trajectories that miss the target and increases the error.
+  // With cutoffs the forces are exactly zero when all the gas sites are beyond them, so the
+  // trajectories start there. Without them the interaction never vanishes and the
+  // trajectories start at twice the cutoff value.
+  const double radius = (interactions.finite() ? 1.0 : 2.0) * interactions.range() + gas.halfLength + input.skin;
+
+  cout << "*********************************************************" << endl;
+  cout << "Geometric Ellipsoid: " << endl;
+  cout << "*********************************************************" << endl;
+  cout << "maximal distances: " << moleculeTarget->maxX << "  " << moleculeTarget->maxY << "  " << moleculeTarget->maxZ
+       << "  Ang" << endl;
+
+  a = moleculeTarget->maxX + radius;
+  b = moleculeTarget->maxY + radius;
+  c = moleculeTarget->maxZ + radius;
+  cout << "Initial axis length: " << a << "  " << b << "  " << c << "  Ang" << endl;
+  enclosingEllipsoid(*moleculeTarget, radius, a, b, c);
 }

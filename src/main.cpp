@@ -15,19 +15,23 @@
  */
 
 #include "headers/System.h"
+#include <exception>
 #include <iostream>
 
 int main(int argc, char *argv[]) {
   // check if the input is right
   if (argc < 2) {
     std::cout << "Usage: " << argv[0] << " input.json" << std::endl;
-    exit(1);
+    return 1;
   }
 
-  /**
-   * Generate the system
-   */
-  System system(argv[1]);
+  try {
+    System system(argv[1]);
+  } catch (const std::exception &error) {
+    std::cout.flush();
+    std::cerr << "ERROR: " << error.what() << std::endl;
+    return 1;
+  }
 
   std::cout << "Program finished..." << std::endl;
   return 0;

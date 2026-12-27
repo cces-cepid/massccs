@@ -14,8 +14,8 @@
  * zanottol@unicamp.br (Leandro N. Zanotto)
  */
 
-#ifndef MASSCCS_V0_CONSTANTS_H
-#define MASSCCS_V0_CONSTANTS_H
+#ifndef MASSCCS_V1_CONSTANTS_H
+#define MASSCCS_V1_CONSTANTS_H
 
 #include <cmath>
 
@@ -53,13 +53,11 @@
 // ev to kcal/mol
 #define eV_TO_KCAL_MOL (23.061)
 
-// alpha to kcal/mol
-#define ALPHA_TO_KCAL_MOL (331.842254885)
-
 // omega in fs⁻¹
 #define OMEGA_TO_FS_INV (2.45400505E8)
 
-// coulomb constant in kcal/mol
+// coulomb constant in kcal.Ang/(mol.e^2). It also converts the polarizability (Ang^3), so that
+// the ion-dipole and the ion-induced dipole energies are in the same units
 #define KCOUL (332.06348078020324)
 
 // amu.Ang2/fs2 to kcal/mol
@@ -81,4 +79,11 @@
 #define ALPHA_N2 1.710
 #define ALPHA_CO2 2.911
 #define ALPHA_co2 2.911
+
+// Limits of a trajectory
+#define MAX_STEPS 1000000      // steps before the trajectory is considered lost
+#define MAX_ENERGY_RETRIES 4   // repetitions with half of the time step if the energy is not conserved
+#define MAX_LOST_PERCENT 0.1   // lost trajectories accepted without a warning
+#define MAX_PRINTED_ITER 100   // iterations printed one by one; the averages use all of them
+#define MAX_PRINTED_TEXT 50    // characters of invalid input text repeated in the error messages
 #endif // MASSCCS_V1_CONSTANTS_H

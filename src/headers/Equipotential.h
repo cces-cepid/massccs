@@ -17,58 +17,37 @@
 #ifndef MASSCCS_V1_EQUIPOTENTIAL_H
 #define MASSCCS_V1_EQUIPOTENTIAL_H
 
-#include "MoleculeTarget.h"
+#include "Force.h"
 #include "GasBuffer.h"
-#include "omp.h"
+#include "MoleculeTarget.h"
+#include "Vec3.h"
 #include <vector>
-#include "Math.h"
-#include <algorithm>
-#include "Constants.h"
 
-using namespace std;
-
+// Ellipsoid fitted to the surface where the interaction becomes negligible ("Equipotential": "yes")
 class Equipotential {
-
 private:
-  vector<vector<double>> boundryPoints{};
-  MoleculeTarget *moleculeTarget;
-  GasBuffer *gas;
-  unsigned int polarizability_flag;
-  unsigned int gas_buffer_flag;
-  double epsilon_gas, sigma_gas;
+  const MoleculeTarget &mol;
+  const GasBuffer &gas;
+  Interactions inter;
+  std::vector<Vec3> boundryPoints;
   double aUncert, bUncert, cUncert, rmsd;
   double cov_aa, cov_bb, cov_cc, cov_ab, cov_ac, cov_bc;
   double avgAxes, avgAxesUncert;
   double surfArea, surfAreaUncert;
-  double minPhi, minCosT, minSinT;
-  double aMin, bMin, cMin;
-  double aUncertMin, bUncertMin, cUncertMin;
   double enlargeAmount;
-  double v_mb, v2_mb, sig_mb, v_min_mb, Ek_min;
-  double temperature;
-  double mu;
-  double alpha;
-  vector<vector<double>> minmax{};
-
-public:
-  Equipotential(MoleculeTarget *moleculeTarget, GasBuffer *gas, unsigned int long_range_flag, double temperature, double mu, double alpha, unsigned int gas_buffer_flag);
-  ~Equipotential();
-
-  double maxX, maxY, maxZ;
-  double a, b, c; // axes of ellipsoid
+  double Ek_min;
 
   void equipotentialpoints();
-
   void ellipsoid();
-
-  void print();  
-
-  //double potential(vector<double> pos); 
-  double potential_He(vector<double> pos); // potential for atomic buffer gas He and Ar
-  double potential_N2(vector<double> pos); // potential for linear diatomic buffer gas N2
-  double potential_CO2(vector<double> pos); // potential for linear triatomic buffer gas CO2
-
+  void print();
   void enlargeEllipsoidBoundry();
+  double potential(const Vec3 &pos) const;
+
+public:
+  Equipotential(const MoleculeTarget &moleculeTarget, const GasBuffer &gas, const Interactions &interactions,
+                double temperature, double mu);
+
+  double a = 0.0, b = 0.0, c = 0.0; // axes of ellipsoid
 };
 
 #endif // MASSCCS_V1_EQUIPOTENTIAL_H

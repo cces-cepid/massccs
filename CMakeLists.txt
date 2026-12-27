@@ -1,122 +1,150 @@
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.13...3.31)
 
-project(MassCCS LANGUAGES CXX)
+project(MassCCS VERSION 2.0.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+option(USE_OPENMP "Enable OpenMP" ON)
+option(USE_NATIVE "Build with -march=native (the program only runs on similar CPUs)" ON)
+option(USE_FASTMATH "Enable fast-math optimizations in Release and RelWithDebInfo" ON)
+option(RELWITHDEBINFO_FORCE_O3 "Force O3 with RelWithDebInfo" ON)
+option(ENABLE_WARNINGS "Show the compiler warnings" ON)
+option(VERBOSE_VECTORIZE "Show vectorization report" OFF)
+option(BUILD_TESTING "Build the tests" ON)
 
-set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake ${CMAKE_MODULE_PATH})
+find_package(Doxygen QUIET)
+option(BUILD_DOCUMENTATION "Add the target docs, with the API documentation (requires Doxygen)" ${DOXYGEN_FOUND})
 
-# add a target to generate API documentation with Doxygen
-find_package(Doxygen)
-option(BUILD_DOCUMENTATION "Create and install the HTML based API documentation (requires Doxygen)" ${DOXYGEN_FOUND})
+# Set a default build type if none was specified
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  message(STATUS "Setting build type to 'Release' as none was specified.")
+  set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
+  # Set the possible values of build type for cmake-gui
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
+endif()
 
+# ---------------------------------------------------------------------------
+# Compilation options, shared by all the targets
+# ---------------------------------------------------------------------------
+add_library(massccs_options INTERFACE)
+target_compile_features(massccs_options INTERFACE cxx_std_17)
+
+set(GNU_OR_CLANG FALSE)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set(GNU_OR_CLANG TRUE)
+endif()
+
+# RelWithDebInfo uses the optimizations of Release, so that the profiles are representative
+if(RELWITHDEBINFO_FORCE_O3)
+  string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+endif()
+
+if(USE_FASTMATH)
+  if(GNU_OR_CLANG)
+    set(fastmath $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-ffast-math>)
+    target_compile_options(massccs_options INTERFACE ${fastmath})
+    target_link_options(massccs_options INTERFACE ${fastmath})
+  else()
+    message(WARNING "Not building with fast-math optimizations: compiler not supported.")
+  endif()
+endif()
+
+if(USE_NATIVE)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-march=native" COMPILER_SUPPORTS_MARCH_NATIVE)
+  if(COMPILER_SUPPORTS_MARCH_NATIVE)
+    target_compile_options(massccs_options INTERFACE -march=native)
+  else()
+    message(WARNING "Not building with -march=native: not supported by compiler.")
+  endif()
+endif()
+
+if(USE_OPENMP)
+  find_package(OpenMP COMPONENTS CXX)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(massccs_options INTERFACE OpenMP::OpenMP_CXX)
+  else()
+    message(WARNING "OpenMP was not found: MassCCS will use a single thread.")
+  endif()
+endif()
+
+if(ENABLE_WARNINGS AND GNU_OR_CLANG)
+  target_compile_options(massccs_options INTERFACE -Wall -Wextra)
+  if(NOT OpenMP_CXX_FOUND)
+    target_compile_options(massccs_options INTERFACE -Wno-unknown-pragmas)
+  endif()
+endif()
+
+if(VERBOSE_VECTORIZE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(massccs_options INTERFACE
+      -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(massccs_options INTERFACE -fopt-info-vec-optimized -fopt-info-vec-missed)
+  else()
+    message(WARNING "No vectorization report: unknown compiler ${CMAKE_CXX_COMPILER_ID}.")
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Targets
+# ---------------------------------------------------------------------------
+add_library(massccs_core STATIC
+  src/Equipotential.cpp
+  src/Force.cpp
+  src/GasBuffer.cpp
+  src/Input.cpp
+  src/LinkedCell.cpp
+  src/MoleculeTarget.cpp
+  src/RandomNumber.cpp
+  src/System.cpp
+)
+target_include_directories(massccs_core PUBLIC src/headers)
+target_include_directories(massccs_core SYSTEM PRIVATE src) # rapidjson
+target_link_libraries(massccs_core PUBLIC massccs_options)
+
+add_executable(massccs src/main.cpp)
+target_link_libraries(massccs PRIVATE massccs_core)
+
+include(GNUInstallDirs)
+install(TARGETS massccs RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Development tools
+# ---------------------------------------------------------------------------
 if(BUILD_DOCUMENTATION)
   if(NOT DOXYGEN_FOUND)
     message(FATAL_ERROR "Doxygen is needed to build the documentation.")
   endif()
 
-  set(doxyfile ${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile)
+  # the options of the Doxyfile, with the source and output directories of this build
+  set(doxyfile ${CMAKE_CURRENT_BINARY_DIR}/Doxyfile)
+  file(WRITE ${doxyfile}
+    "@INCLUDE = \"${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile\"\n"
+    "INPUT = \"${CMAKE_CURRENT_SOURCE_DIR}/src\" \"${CMAKE_CURRENT_SOURCE_DIR}/src/headers\"\n"
+    "RECURSIVE = NO\n"
+    "OUTPUT_DIRECTORY = \"${CMAKE_CURRENT_BINARY_DIR}/docs\"\n")
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/docs)
 
   add_custom_target(docs
-    COMMAND ${DOXYGEN_EXECUTABLE} ${doxyfile}
+    COMMAND Doxygen::doxygen ${doxyfile}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-    COMMENT "Generating API documentation with Doxygen"
+    COMMENT "Generating API documentation with Doxygen in ${CMAKE_CURRENT_BINARY_DIR}/docs"
     VERBATIM)
 endif()
 
-# Set a default build type if none was specified
-set(default_build_type "Release")
+file(GLOB CHECK_SOURCE_FILES src/*.cpp src/headers/*.h tests/*.cpp)
+include(cmake/ClangFormat.cmake)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-  message(STATUS "Setting build type to '${default_build_type}' as none was specified.")
-  set(CMAKE_BUILD_TYPE "${default_build_type}" CACHE
-      STRING "Choose the type of build." FORCE)
-  # Set the possible values of build type for cmake-gui
-  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
-    "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
-endif()
-
-# RelWithDebInfo use O3 by default to allow vectorization profiling
-option(RELWITHDEBINFO_FORCE_O3 "Force O3 with RelWithDebInfo" ON)
-if(RELWITHDEBINFO_FORCE_O3)
-  string(REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
-  string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-endif()
-
-option(VERBOSE_VECTORIZE "Show vectorization report" OFF)
-if(VERBOSE_VECTORIZE)
-  if("${CMAKE_C_COMPILER_ID}" STREQUAL "Clang")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize")
-  elseif("${CMAKE_C_COMPILER_ID}" STREQUAL "GNU")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fopt-info-vec-missed")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fopt-info-vec-missed")
-  elseif("${CMAKE_C_COMPILER_ID}" STREQUAL "Intel")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -opt-report5")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -opt-report5")
-  else()
-    message("Disable vectorization report: Unknown compiler ${CMAKE_C_COMPILER_ID}")
-  endif()
-endif()
-
-option(USE_FASTMATH "Enable fast-math optimizations" ON)
-if(NOT USE_FASTMATH)
-  message("Manually disabled fast math compilation optimizations")
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -ffast-math")
-  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -ffast-math")
-else()
-  message("Not building with fast-math optimizations: compiler not supported.")
-endif()
-
-option(USE_OPENMP "Enable OpenMP" ON)
-if(USE_OPENMP)
-  find_package(OpenMP QUIET)
-  if(OPENMP_FOUND)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
-  else()
-    message("Not building with multithreading support: OpenMP not found in system.")
-  endif()
-else()
-  message("Not building with multithreading support: manually disabled.")
-endif()
-
-option(USE_NATIVE "Build with -march=native" ON)
-if(USE_NATIVE)
-  include(CheckCXXCompilerFlag)
-  CHECK_CXX_COMPILER_FLAG("-march=native" COMPILER_SUPPORTS_MARCH_NATIVE)
-  if(COMPILER_SUPPORTS_MARCH_NATIVE)
-    message("Building with -march=native")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -march=native")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=native")
-  else()
-    message("Not building with -march=native: not supported by compiler")
-  endif()
-else()
-  message("Not building with -march=native: not enabled.")
-endif()
-
-file(GLOB
-  CHECK_SOURCE_FILES
-  src/*.cpp
-  src/headers/*.h
-)
-include("cmake/ClangFormat.cmake")
-
-include_directories(src/headers)
-
-add_executable(massccs
-  src/main.cpp
-  src/System.cpp
-  src/Input.cpp
-  src/RandomNumber.cpp
-  src/Math.cpp
-  src/Time.cpp
-  src/MoleculeTarget.cpp
-  src/GasBuffer.cpp
-  src/Equipotential.cpp
-  src/LinkedCell.cpp
-  src/Force.cpp
-)
-
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+message(STATUS "MassCCS: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}, build type ${CMAKE_BUILD_TYPE}")
+message(STATUS "  OpenMP: ${USE_OPENMP}, native: ${USE_NATIVE}, fast-math: ${USE_FASTMATH}, "
+  "tests: ${BUILD_TESTING}, documentation: ${BUILD_DOCUMENTATION}")

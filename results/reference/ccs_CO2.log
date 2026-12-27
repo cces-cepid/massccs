@@ -1,0 +1,136 @@
+*********************************************************
+INPUT:: Simulation Parameters 
+*********************************************************
+target filename                  : c60.xyz
+number of probe                  : 10000
+number of iterations             : 10
+number of threads                : 4
+seed number                      : 2104
+gas buffer                       : CO2
+Target Temperature (K)           : 298
+timestep (fs)                    : 10
+Skin cell size (Ang)             : 0.01
+Equipotential                    : no
+Cut short-range interaction      : yes
+LJ cutoff (Ang)                  : 12
+Apply long-range interaction     : yes
+Apply induced-dipole interaction : yes
+alpha (Ang^3)                    : 2.911
+Cut long-range interaction       : yes
+Coulomb cutoff (Ang)             : 25
+Interactions applied             : Lennard-Jones (with cutoff), coulomb (with cutoff), induced dipole (with cutoff)
+*********************************************************
+Force Field parameters: 
+*********************************************************
+Symbol  mass (amu)  epsilon (kcal/mol)  sigma(Angstroms) 
+C-C  12.011   0.0759898   3.09393
+N-C  14.007   0.0615991   3.00884
+H-C  1.008   0.0491879   2.66406
+O-C  15.999   0.0574408   2.93757
+S-C  32.06   0.122758   3.17589
+P-C  30.9738   0.129516   3.22578
+C-O  12.011   0.129203   3.23192
+N-O  14.007   0.104735   3.14684
+H-O  1.008   0.0836326   2.80206
+O-O  15.999   0.0976648   3.07557
+S-O  32.06   0.208721   3.31389
+P-O  30.9738   0.220212   3.36378
+*********************************************************
+MOLECULE:: orientation around the inertia principal axis 
+*********************************************************
+Inertia matrix a.u. Ang^2: 
+{  6010.37  -0.00132121  0.0799572  }
+{  -0.00132121  6081.18  -0.052464  }
+{  0.0799572  -0.052464  6081.07  }
+Rotation matrix applied to molecule: 
+{  0.999999  1.78204e-05  -0.00113087  }
+{  -0.000442442  0.926359  -0.376642  }
+{  0.00104088  0.376643  0.926358  }
+Molecule radius: 3.57355 Ang 
+orientation time of molecule target: 0.000155039 s
+target mass: 720.66 amu
+gas mass: 44.009 amu
+reduce mass: 41.4761 amu
+charge state: 0.999997 e
+*********************************************************
+Geometric Ellipsoid: 
+*********************************************************
+maximal distances: 3.36315  3.47062  3.47305  Ang
+Initial axis length: 29.5222  29.6296  29.6321  Ang
+Ellipsoid axis length: 29.7209  29.8284  29.8308  Ang
+ellipsoid calculation time: 6.6936e-05 s
+maximal impact parameter: 29.8308 Ang
+*********************************************************
+Linked-cell: 
+Numbers of cells: 125
+Nx: 5 Ny: 5 Nz: 5
+Filled cells: 1
+Empty cells: 124
+Average atoms per cell: 60
+Maximum atoms per cell: 60
+Minimum atoms per cell: 60
+Simulation box: 
+lx: 60.05 Ang
+ly: 60.05 Ang
+lz: 60.05 Ang
+linked-cell calculation time: 8.3171e-05 s
+*********************************************************
+Trajectory calculations 
+*********************************************************
+Ntraj: 10000
+Nfree: 21
+Nscatter: 9979
+Nlost: 0
+omega: 273.342
+Ntraj: 10000
+Nfree: 30
+Nscatter: 9970
+Nlost: 0
+omega: 285.074
+Ntraj: 10000
+Nfree: 24
+Nscatter: 9976
+Nlost: 0
+omega: 292.483
+Ntraj: 10000
+Nfree: 30
+Nscatter: 9970
+Nlost: 0
+omega: 275.63
+Ntraj: 10000
+Nfree: 17
+Nscatter: 9983
+Nlost: 0
+omega: 281.262
+Ntraj: 10000
+Nfree: 23
+Nscatter: 9977
+Nlost: 0
+omega: 289.749
+Ntraj: 10000
+Nfree: 26
+Nscatter: 9974
+Nlost: 0
+omega: 284.063
+Ntraj: 10000
+Nfree: 30
+Nscatter: 9970
+Nlost: 0
+omega: 275.323
+Ntraj: 10000
+Nfree: 20
+Nscatter: 9980
+Nlost: 0
+omega: 273.973
+Ntraj: 10000
+Nfree: 20
+Nscatter: 9980
+Nlost: 0
+omega: 282.443
+CCS time: 18.3145 s
+lost trajectories: 0 (0 %), energy: 0, steps limit: 0
+*********************************************************
+average value of CCS = 281.334 Ang^2
+error value of CCS = 3.01041 Ang^2
+Total time: 18.3149 s
+Program finished...

@@ -18,44 +18,53 @@
 #define MASSCCS_V1_LINKEDCELL_H
 
 #include "MoleculeTarget.h"
-#include <cmath>
+#include "Vec3.h"
+#include <cstddef>
 #include <vector>
 
-using namespace std;
-
+/*
+ * Linked-cell list. The target atoms are sorted by cell, so the atoms of the cell c are
+ * [first[c], first[c+1]).
+ */
 class LinkedCell {
-private:
-  vector<double> corner{};
-  double lj_cutoff;
-  unsigned int long_range_flag;
-  unsigned int long_range_cutoff;
-  unsigned int gas_buffer_flag;
-  int next_neighbor;
-  double coul_cutoff;
-  double skin;
-  MoleculeTarget *moleculeTarget;
-
-  void calculateNumberOfCells();
-  void calculateAtomsInsideOfCell();
-  void sortingAtoms();
-  void calculateCellsNeighbors();
-  void print();
-
 public:
-  LinkedCell(MoleculeTarget *moleculeTarget, double a, double b, double c,
-	  double lj_cutoff, double skin, unsigned int long_range_flag, unsigned int long_range_cutoff, double coul_cutoff, unsigned int gas_buffer_flag);
+  // range: largest cutoff in use, 0 when no neighbor list is needed
+  LinkedCell(MoleculeTarget &moleculeTarget, double a, double b, double c, double cellSize, double range);
+
+  struct Box {
+    double lo[3], hi[3];
+  };
+
+  // cell of the position, or -1 outside of the simulation box
+  int cellIndex(const Vec3 &pos) const;
+
+  // squared distance from the position to the atoms bounding box of the cell
+  double distance2(const Vec3 &pos, int cell) const {
+    const Box &box = boxes[cell];
+    const double p[3] = {pos.x, pos.y, pos.z};
+    double d2 = 0.0;
+    for (int i = 0; i < 3; i++) {
+      const double below = box.lo[i] - p[i], above = p[i] - box.hi[i];
+      const double d = below > above ? below : above;
+      if (d > 0.0) d2 += d * d;
+    }
+    return d2;
+  }
 
   int Nx, Ny, Nz, Ncells;
-  double a, b, c;
-  int *atoms_inside_cell;
-  int *head_atom_cell;
-  vector<int> *atoms_ids;
-  int *neighbors1_cells; 
-  vector<int> *neighbors1_cells_ids;
-  int *neighbors2_cells;
-  vector<int> *neighbors2_cells_ids;
-  double lx, ly, lz;
-  void calculateIndex(double [3], int &index);
+  double lx, ly, lz;                      // box lengths
+  std::vector<int> first;                 // first atom of each cell, size Ncells + 1
+  std::vector<Box> boxes;                 // bounding box of the atoms of each cell
+  std::vector<int> filled;                // cells with atoms
+  std::vector<std::size_t> neighborsStart;// neighbors of c: [neighborsStart[c], neighborsStart[c+1])
+  std::vector<int> neighbors;             // filled cells that can have atoms within the range
+
+private:
+  double cellSize;
+
+  void sortAtoms(MoleculeTarget &moleculeTarget);
+  void calculateNeighbors(double range);
+  void print() const;
 };
 
 #endif // MASSCCS_V1_LINKEDCELL_H

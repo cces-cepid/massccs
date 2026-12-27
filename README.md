@@ -15,7 +15,15 @@ If you use MassCCS in your research please, cite the following papers:
 ### The repository contents:
 [`src`](src): This directory contains massccs source codes.
 
-[`doc`](doc): This directory contains an updated user manual.
+[`inputs`](inputs): This directory contains the molecules, the force fields and the JSON files of the calculations.
+
+[`results`](results): This directory contains the results of the calculations, with reference outputs of C60 and ubiquitin.
+
+[`tests`](tests): This directory contains the automated tests.
+
+[`RELEASE_NOTES.md`](RELEASE_NOTES.md): Changes of each version.
+
+[`docs`](docs): This directory contains an updated user manual.
 
 [`data`](data): This directory contains information of data set of CCS calculations performed in this work.
 
@@ -30,18 +38,19 @@ git clone https://github.com/cces-cepid/massccs.git
 
 MassCCS depends on the following software:
 
-* C++9.3+
-* CMake 3.13+
+* A C++17 compiler: GCC 9.3+ (tested up to GCC 16)
+* CMake 3.13+ (tested up to 4.5)
+* Python 3.7+ (optional, only for the tests)
 
 On Ubuntu/Debian, you can simply run the following commands to install them with the package manager:
 ```bash
-sudo apt install gcc
+sudo apt install g++
 sudo apt-get install cmake
 ```
 
 ## Installing
 
-This software uses CMake 3.13+ as its build system generator. On your terminal,
+This software uses CMake as its build system generator. On your terminal,
 run the following commands to compile the source code:
 
 ```bash
@@ -54,11 +63,20 @@ make  # Compile the program
 
 There are optional compilation option that can be used, to see a list of all of them run `cmake -LH ..`.
 
+## Tests
+
+```bash
+cd build
+ctest -j4 --output-on-failure
+```
+
+The tests check the forces, the input files, all the combinations of options and the CCS of C60 in N2 against HPCCS. They need Python 3.7+ (`-DBUILD_TESTING=OFF` disables them).
+
 ## Run
 
 ```bash
 cd .. # need to execute massccs from root dir
-./build/massccs ./input.json
+./build/massccs inputs/configs/input.json > results/c60_CO2.log
 ```
 
 For more information about the software installation and used review the ["MassCCS doc"](https://massccs.readthedocs.io/en/latest/)
@@ -66,4 +84,5 @@ For more information about the software installation and used review the ["MassC
 Author & Contact:
 --------------
 Samuel Cajahuaringa - samuelcm@unicamp.br
+Leandro Zanotto     - leandro.zanotto@gmail.com
 

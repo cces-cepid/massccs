@@ -15,300 +15,108 @@
  */ 
 
 #include "headers/Input.h"
+#include "headers/Constants.h"
+#include "headers/Parallel.h"
+#include <rapidjson/document.h>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+using namespace std;
+
+namespace {
+
+// typed access to the options, with a clear message when the value is not valid
+unsigned int getUint(const rapidjson::Document &d, const char *option, unsigned int value, unsigned int minimum) {
+  if (d.HasMember(option)) {
+    if (!d[option].IsUint()) throw runtime_error(string("input: ") + option + " must be a non-negative integer");
+    value = d[option].GetUint();
+  }
+  if (value < minimum) throw runtime_error(string("input: ") + option + " must be at least " + to_string(minimum));
+  return value;
+}
+
+double getPositive(const rapidjson::Document &d, const char *option, double value, bool zero = false) {
+  if (d.HasMember(option)) {
+    if (!d[option].IsNumber()) throw runtime_error(string("input: ") + option + " must be a number");
+    value = d[option].GetDouble();
+  }
+  if (value < 0.0 || (value == 0.0 && !zero)) throw runtime_error(string("input: ") + option + " must be positive");
+  return value;
+}
+
+string getString(const rapidjson::Document &d, const char *option, const string &value) {
+  if (!d.HasMember(option)) return value;
+  if (!d[option].IsString()) throw runtime_error(string("input: ") + option + " must be a string");
+  return d[option].GetString();
+}
+
+unsigned int getYesNo(const rapidjson::Document &d, const char *option, string &value) {
+  value = getString(d, option, value);
+  if (value != "yes" && value != "no") throw runtime_error(string("input: ") + option + " must be yes or no");
+  return value == "yes" ? 1 : 0;
+}
+
+} // namespace
 
 /**
  * Constructor
- * @param argv
+ * @param input name of the json file
  */
-Input::Input(char const *argv) {
-  readInputFile(argv);
-}
+Input::Input(char const *input) {
+  ifstream inFile(input);
+  if (!inFile) throw runtime_error(string("cannot open the input file ") + input);
+  const string text((istreambuf_iterator<char>(inFile)), istreambuf_iterator<char>());
 
-/**
- *
- * @param input
- */
-void Input::parseFile(char const *input) {
-  ifstream inFile;
+  rapidjson::Document d;
+  d.Parse(text.c_str());
+  if (d.HasParseError() || !d.IsObject()) throw runtime_error(string(input) + " is not a valid json file");
 
-  inFile.open(input);
+  // required parameter
+  targetFilename = getString(d, "targetFileName", "");
+  if (targetFilename.empty()) throw runtime_error("input: targetFileName not found");
 
-  string inpString((istreambuf_iterator<char>(inFile)),
-                        istreambuf_iterator<char>());
-
-  const char *json = inpString.c_str();
-
-  d.Parse(json);
-  inFile.close();
-}
-
-/**
- *
- * @param input
- */
-void Input::readInputFile(char const *input) noexcept(false) {
-  parseFile(input);
-
-  if (!d.IsObject())
-    throw exception();
-
-  /********************************************************
-   * Required Parameters
-   ********************************************************/
-  string option;
-  try {
-    option = "targetFileName";
-    checkInput(option, 1);
-    targetFilename = d[option.c_str()].GetString();
-
-  } catch (std::invalid_argument &ex) {
-    perror(ex.what());
-    std::exit(1);
-  }
-
-  /********************************************************
-   * input parameters
-   ********************************************************/
-  // number of molecules probes
-  if (d.HasMember("numberProbe")) {
-    nProbe = d["numberProbe"].GetUint();
-  } else {
-    nProbe = NPROBE;
-  }
-
-  // numbers of CCS calculations
-  if (d.HasMember("nIter")) {
-    nIter = d["nIter"].GetUint();
-  } else {
-    nIter = NITER;
-  }
-
-  // seed Number to Mersenne Twister - (pseudo)Random number generation
-  if (d.HasMember("seed")) {
-    seed = d["seed"].GetUint();
-  } else {
-    seed = SEED;
-  }
-
-  // numbers of threads
-  if (d.HasMember("nthreads")) {
-    nthreads = d["nthreads"].GetUint();
-  } else {
-    nthreads = omp_get_max_threads();
-  }
-
-  // time step in fs
-  if (d.HasMember("dt")) {
-    dt = d["dt"].GetDouble();
-  } else {
-    dt = TIMESTEP;
-  }
-  
-  // temperature in Kelvin
-  if (d.HasMember("Temp")) {
-    temperatureTarget = d["Temp"].GetDouble();
-  } else {
-    temperatureTarget = TEMPERATURE;
-  } 
-
-  // skin of cell size
-  if (d.HasMember("skin")) {
-    skin = d["skin"].GetDouble();
-  } else {
-    skin = SKIN;
-  }
+  nProbe = getUint(d, "numberProbe", NPROBE, 1);             // trajectories for each CCS calculation
+  nIter = getUint(d, "nIter", NITER, 1);                     // number of CCS calculations
+  seed = getUint(d, "seed", SEED, 0);                        // seed of the random numbers
+  nthreads = getUint(d, "nthreads", omp_get_max_threads(), 1);
+  dt = getPositive(d, "dt", TIMESTEP);                       // time step in fs
+  temperatureTarget = getPositive(d, "Temp", TEMPERATURE);   // temperature in Kelvin
+  skin = getPositive(d, "skin", SKIN, true);                 // skin of cell size
 
   // gas buffer type
-  if (d.HasMember("GasBuffer")) {
-    gas_buffer_str = d["GasBuffer"].GetString();
-    if (gas_buffer_str == "He") {
-      gas_buffer_flag = 1; 
-    } else if (gas_buffer_str == "N2") {
-      gas_buffer_flag = 2;
-    } else if (gas_buffer_str == "CO2") {
-      gas_buffer_flag = 3;  
-    } else if (gas_buffer_str == "Ar") {
-      gas_buffer_flag = 4;   
-    } else if (gas_buffer_str == "co2") {
-      gas_buffer_flag = 5; 
-    } else {
-      printf("only available the follow gas buffer types: He Ar N2 CO2\n");
-      exit (EXIT_FAILURE);  
-    }
-  } else {
-    gas_buffer_str = "He";
-    gas_buffer_flag = 1;
-  }
+  gas_buffer_str = getString(d, "GasBuffer", "He");
+  if (gas_buffer_str == "He") gas_buffer_flag = 1;
+  else if (gas_buffer_str == "N2") gas_buffer_flag = 2;
+  else if (gas_buffer_str == "CO2") gas_buffer_flag = 3;
+  else if (gas_buffer_str == "Ar") gas_buffer_flag = 4;
+  else if (gas_buffer_str == "co2") gas_buffer_flag = 5;
+  else throw runtime_error("input: GasBuffer must be He, Ar, N2, CO2 or co2 (one site)");
 
-  // equipotential flag
-  if (d.HasMember("Equipotential")) {
-    equipotential_str = d["Equipotential"].GetString();
-    if (equipotential_str == "yes") {
-      equipotential_flag =1; 
-    } else if (equipotential_str == "no") {
-      equipotential_flag = 0;
-    } else {
-      printf("need to choice Equipotential: yes or no\n");
-      exit (EXIT_FAILURE);
-    }	    
-  } else {
-    equipotential_str = "no";
-    equipotential_flag = 0;
-  }
+  equipotential_str = "no";
+  equipotential_flag = getYesNo(d, "Equipotential", equipotential_str);
+  short_range_str = "yes";
+  short_range_cutoff = getYesNo(d, "Short-range cutoff", short_range_str);
+  lj_cutoff = getPositive(d, "LJ-cutoff", SHORT_CUTOFF);
+  long_range = "no";
+  long_range_flag = getYesNo(d, "Long-range forces", long_range);
+  long_range_str = "yes";
+  long_range_cutoff = getYesNo(d, "Long-range cutoff", long_range_str);
+  coul_cutoff = getPositive(d, "Coul-cutoff", LONG_CUTOFF);
+  polarizability_str = gas_buffer_flag == 1 ? "yes" : "no";
+  polarizability_flag = getYesNo(d, "polarizability", polarizability_str);
 
-  // short range flag
-  if (d.HasMember("Short-range cutoff")) {
-    short_range_str = d["Short-range cutoff"].GetString();
-    if (short_range_str == "yes") {
-      short_range_cutoff =1; 
-    } else if (short_range_str == "no") {
-      short_range_cutoff = 0;
-    } else {
-      printf("need to choice Short-range cutoff: yes or no\n");
-      exit (EXIT_FAILURE);
-    }	    
-  } else {
-    short_range_str = "yes";
-    short_range_cutoff = 1;
-  }
+  // polarizability of the gas
+  const double alphas[] = {ALPHA_HE, ALPHA_N2, ALPHA_CO2, ALPHA_AR, ALPHA_co2};
+  alpha = polarizability_flag ? getPositive(d, "alpha", alphas[gas_buffer_flag - 1], true) : 0.0;
 
-  // lennard-jones cutoff
-  if (d.HasMember("LJ-cutoff")) {
-    lj_cutoff = d["LJ-cutoff"].GetDouble();
-  } else {
-    lj_cutoff = SHORT_CUTOFF;
-  }
- 
-  // apply long-range interactions
-  if (d.HasMember("Long-range forces")) {
-    long_range = d["Long-range forces"].GetString();
-    if (long_range == "yes") {
-      long_range_flag =1; 
-    } else if (long_range == "no") {
-      long_range_flag = 0;
-    } else {
-      printf("need specify only yes or no for coulomb interactions\n");
-      exit (EXIT_FAILURE);
-    }	    
-  } else {
-    long_range = "no";
-    long_range_flag = 0;
-  }
-
-  // long range flag
-  if (d.HasMember("Long-range cutoff")) {
-    long_range_str = d["Long-range cutoff"].GetString();
-    if (long_range_str == "yes") {
-      long_range_cutoff =1; 
-    } else if (long_range_str == "no") {
-      long_range_cutoff = 0;
-    } else {
-      printf("need to choice Long-range cutoff: yes or no\n");
-      exit (EXIT_FAILURE);
-    }	    
-  } else {
-    long_range_str = "yes";
-    long_range_cutoff = 1;
-  }
-
-  // coulomb cutoff
-  if (d.HasMember("Coul-cutoff")) {
-    coul_cutoff = d["Coul-cutoff"].GetDouble();
-  } else {
-    coul_cutoff = LONG_CUTOFF;
-  }
-
-  // polarizability flag
-  if (d.HasMember("polarizability")) {
-    polarizability_str = d["polarizability"].GetString();
-    if (polarizability_str == "yes") {
-      polarizability_flag =1; 
-    } else if (polarizability_str == "no") {
-      polarizability_flag = 0;
-    } else {
-      printf("need to choice polarizability: yes or no\n");
-      exit (EXIT_FAILURE);
-    }	    
-  } else {
-    if (gas_buffer_flag == 1) {
-      polarizability_str = "yes";
-      polarizability_flag = 1;
-    } else {
-      polarizability_str = "no";
-      polarizability_flag = 0;
-    }  
-  }
-
-  // alpha
-  if (d.HasMember("alpha")) {
-    alpha = d["alpha"].GetDouble();
-  } else {
-    if (polarizability_flag == 1) {
-      if (gas_buffer_flag == 1) alpha = ALPHA_HE;
-      else if (gas_buffer_flag == 2) alpha = ALPHA_N2;
-      else if (gas_buffer_flag == 3) alpha = ALPHA_CO2;
-      else if (gas_buffer_flag == 4) alpha = ALPHA_AR;
-      else if (gas_buffer_flag == 5) alpha = ALPHA_co2;
-      else alpha = 0.0;
-    }  
-  }
-
-  // force field flag
-  if (d.HasMember("force-field")) {
-    user_ff = d["force-field"].GetString();
-    user_ff_flag = 1;
-  } else {
-    user_ff_flag = 0;
-  } 
-}
-
-// 1 = string
-// 2 = int
-// 3 = double
-// 4 = array
-/**
- *
- * @param option
- * @param type :
- *
- * * 1 = string
- * * 2 = int
- * * 3 = double
- * * 4 = array
- */
-void Input::checkInput(string option, int type) {
-  const char *opt = option.c_str();
-  if (!d.HasMember(opt))
-    throw invalid_argument("Error input.json: " + option + " not found");
-  switch (type) {
-  case 1:
-    if (!d[opt].IsString())
-      throw invalid_argument("Error input.json: " + option +
-                                  " format error");
-    break;
-  case 2:
-    if (!d[opt].IsInt())
-      throw invalid_argument("Error input.json: " + option +
-                                  " format error");
-    break;
-  case 3:
-    if (!d[opt].IsDouble())
-      throw invalid_argument("Error input.json: " + option +
-                                  " format error");
-    break;
-  case 4:
-    if (!d[opt].IsArray())
-      throw invalid_argument("Error input.json: " + option +
-                                  " format error");
-    break;
-
-  default:
-    break;
-  }
+  // force field file
+  user_ff = getString(d, "force-field", "");
+  user_ff_flag = user_ff.empty() ? 0 : 1;
 }
 
 /**
- *
+ * Print the options as requested; the interactions really applied are printed by System
  */
 void Input::printReadInput() {
   cout << "*********************************************************"
@@ -318,7 +126,7 @@ void Input::printReadInput() {
             << endl;
   cout << "target filename                  : " << targetFilename << endl;
   cout << "number of probe                  : " << nProbe << endl;
-  cout << "number of iterarions             : " << nIter << endl;
+  cout << "number of iterations             : " << nIter << endl;
   cout << "number of threads                : " << nthreads << endl;
   cout << "seed number                      : " << seed << endl;
   cout << "gas buffer                       : " << gas_buffer_str << endl;
@@ -331,13 +139,13 @@ void Input::printReadInput() {
   cout << "LJ cutoff (Ang)                  : " << lj_cutoff << endl;
   }
   cout << "Apply long-range interaction     : " << long_range << endl;
-  cout << "Cut long-range interaction       : " << long_range_str << endl;
-  if (long_range_cutoff == 1) {
-  cout << "Coulomb cutoff (Ang)             : " << coul_cutoff << endl;
-  }
   cout << "Apply induced-dipole interaction : " << polarizability_str << endl;
   if (polarizability_flag == 1) {
   cout << "alpha (Ang^3)                    : " << alpha << endl;
+  }
+  cout << "Cut long-range interaction       : " << long_range_str << endl;
+  if (long_range_cutoff == 1) {
+  cout << "Coulomb cutoff (Ang)             : " << coul_cutoff << endl;
   }
   if (user_ff_flag == 1) {
     cout << "force-field                      : " << user_ff << endl;

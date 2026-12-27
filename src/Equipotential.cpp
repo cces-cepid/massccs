@@ -15,39 +15,26 @@
  */
 
 #include "headers/Equipotential.h"
+#include "headers/Constants.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
 
-Equipotential::Equipotential(MoleculeTarget *moleculeTarget, GasBuffer *gas, unsigned int polarizability_flag, double temperature, double mu, double alpha, unsigned int gas_buffer_flag) {
-this->moleculeTarget = moleculeTarget;
-this->gas = gas;
-this->polarizability_flag = polarizability_flag;
-this->temperature = temperature;
-this->mu = mu;
-this->alpha = alpha;
-this->gas_buffer_flag = gas_buffer_flag;
+using namespace std;
 
-a = 0.0;
-b = 0.0;
-c = 0.0;
+Equipotential::Equipotential(const MoleculeTarget &moleculeTarget, const GasBuffer &gas,
+                             const Interactions &interactions, double temperature, double mu)
+    : mol(moleculeTarget), gas(gas), inter(interactions) {
+  const double v_mb = 2.0*sqrt((2.0 * BOLTZMANN_K * temperature)/(M_PI * mu * AMU_TO_KG)); // v(m/s)
+  const double v2_mb = 3.0 * BOLTZMANN_K * temperature/(mu * AMU_TO_KG);
+  const double sig_mb = sqrt(v2_mb - v_mb*v_mb);
+  const double v_min_mb = v_mb - 2.0*sig_mb;
+  Ek_min = 0.01 * 0.5 * mu * AMU_TO_KG * pow(v_min_mb,2.0) * J_TO_eV * eV_TO_KCAL_MOL;
 
-v_mb = 2.0*sqrt((2.0 * BOLTZMANN_K * temperature)/(M_PI * mu * AMU_TO_KG)); // v(m/s)
-v2_mb = 3.0 * BOLTZMANN_K * temperature/(mu * AMU_TO_KG); 
-sig_mb = sqrt(v2_mb - v_mb*v_mb);
-v_min_mb = v_mb - 2.0*sig_mb;
-Ek_min = 0.5 * mu * AMU_TO_KG * pow(v_min_mb,2.0) * J_TO_eV * eV_TO_KCAL_MOL;  
-
-maxX = moleculeTarget->maxX;
-maxY = moleculeTarget->maxY;
-maxZ = moleculeTarget->maxZ;
-
-equipotentialpoints();
-
-ellipsoid();
-
-print();
-}
-
-Equipotential::~Equipotential() {
-  cout << "equipotential destroyed" << endl;
+  equipotentialpoints();
+  ellipsoid();
+  print();
 }
 
 /* this routine is adapted from the CoSIMS software
@@ -67,495 +54,130 @@ lowered by 1%. The boundry thus defines the starting and
 ending position of all gas particle trajectories.
 */
 
-vector<vector<double>> boundryPoints_temp{};
-int numRotations = 20, count = 0;                   //number of rotations about z-axis
-double theta;                                       //holds angle of rotation
-vector<double> vel(3), pos(3);
-vector<double> prevPos(3), blank{0.0,0.0,0.0}; //vectors for determining test points
-double velMag = 0.1;                                //incrimental vector
-double posMag = abs(max(abs(maxX), abs(maxY)));     //starting distance from z-axis
-double startX, startY;                              //start positions
-double zPos = 0.0, zMax = 0.0;                      //distance along z-axis, maximum extent along z-axis
-double energy;                                      //holds potential at pos
-double slope = 1.0;                                 //determins search directions
-double zInc = 0.0; int maxZLevels = 25;             //z-axis incrimental values
-bool accept = false, hit = false;                   //allows exit from while-loops
+const int numRotations = 20;                         //number of rotations about z-axis
+const double velMag = 0.1;                           //incrimental vector
+const double maxX = mol.maxX, maxY = mol.maxY, maxZ = mol.maxZ;
+double posMag = max(maxX, maxY);                     //starting distance from z-axis
 
-//first, find maximum extent along z-axis
-accept = false;
-pos[0] = 0.0;
-pos[1] = 0.0;
-pos[2] = abs(maxZ) + 20.0; // initial position equal maxZ + 20 Angstrom
-//energy = potential(pos);
-
-if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-  energy = potential_He(pos);
-} else if (gas_buffer_flag == 2) {
-  energy = potential_N2(pos);
-} else if (gas_buffer_flag == 3) {
-  energy = potential_CO2(pos);
-}
-
-Ek_min = 0.01*Ek_min;
-
-if(energy + Ek_min < 0.0) slope = -1.0; // total energy is negative
-
-while (!accept) {
-  prevPos = pos;
-  pos[2] -= 0.5*slope; // increment or decrement 0.5 Ansgtrom
-  //energy = potential(pos);
-  if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-    energy = potential_He(pos);
-  } else if (gas_buffer_flag == 2) {
-    energy = potential_N2(pos);
-  } else if (gas_buffer_flag == 3) {
-    energy = potential_CO2(pos);
-  }
-
+//first, find maximum extent along z-axis, from an initial position equal maxZ + 20 Angstrom
+Vec3 pos(0.0, 0.0, maxZ + 20.0);
+//total energy is negative: increment instead of decrement 0.5 Angstrom
+const double slope = potential(pos) + Ek_min < 0.0 ? -1.0 : 1.0;
+double zMax = 0.0;                                   //maximum extent along z-axis
+while (true) {
+  const double previous = pos.z;
+  pos.z -= 0.5*slope;
   //found closest distance along z-axis
-  if ((energy + Ek_min)*slope < 0.0) {
-    zMax = max(pos[2], prevPos[2]);
-    accept = true;
+  if ((potential(pos) + Ek_min)*slope < 0.0) {
+    zMax = max(pos.z, previous);
+    break;
   }
+  if (pos.z < 0.0 || pos.z > 1.0e5)
+    throw runtime_error("the equipotential surface was not found: use \"Equipotential\": \"no\"");
 }
 
 //start search from bottom-up
-zMax *=1.3;
-posMag += abs(zMax - abs(maxZ));
-maxZLevels = ceil(max(25, (int)ceil(zMax)));
-zPos = -zMax;
-zInc = 2*zMax/(maxZLevels);
+zMax *= 1.3;
+posMag += abs(zMax - maxZ);
+const int maxZLevels = max(25, (int)ceil(zMax));
+const double zInc = 2*zMax/maxZLevels;
 
-boundryPoints_temp.resize((int)(maxZLevels + 1)*numRotations, blank);
-#pragma omp simd
-for (int i = 0; i < (maxZLevels + 1); i ++) {
-  zPos = -zMax + i*zInc;
-  //loop through each rotation about z-axis
-  for (int n = 0; n < numRotations; n ++) {
-    //create starting positions
-    slope = 1.0;
-    theta = n*2.0*M_PI/((double)numRotations);
-    startX = posMag*cos(theta);
-    startY = posMag*sin(theta);
-    pos[0] = startX;
-    pos[1] = startY;
-    pos[2] = zPos;
+const int numPoints = (maxZLevels + 1)*numRotations;
+vector<Vec3> points(numPoints);
+vector<char> found(numPoints, 0);
 
-    vel[0] = -velMag*cos(theta);
-    vel[1] = -velMag*sin(theta);
-    vel[2] = 0.0;
-    hit = false;
+//each point is searched independently of the others
+#pragma omp parallel for schedule(dynamic)
+for (int p = 0; p < numPoints; p++) {
+  const double theta = (p % numRotations)*2.0*M_PI/numRotations;
+  const Vec3 start(posMag*cos(theta), posMag*sin(theta), -zMax + (p / numRotations)*zInc);
 
-    //get potential energy at pos
-    //energy = potential(pos);
-    if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-      energy = potential_He(pos);
-    } else if (gas_buffer_flag == 2) {
-      energy = potential_N2(pos);
-    } else if (gas_buffer_flag == 3) {
-      energy = potential_CO2(pos);
+  //if within the boundry that is being set up, search from inside-out instead
+  const double slope = potential(start) + Ek_min < 0.0 ? -1.0 : 1.0;
+  const Vec3 vel(-velMag*slope*cos(theta), -velMag*slope*sin(theta), 0.0);
+
+  Vec3 pos = start, prevPos = start;
+  while (true) {
+    //potential energy vs kinetic energy condition
+    if ((potential(pos) + Ek_min)*slope < 0.0) {
+      //choose point with farthest distance
+      points[p] = norm(prevPos) > norm(pos) ? prevPos : pos;
+      found[p] = 1;
+      break;
     }
+    //energy condition was not met, but traversed across other side of molecule
+    if (start.x*pos.x + start.y*pos.y <= 0.0) break;
+    prevPos = pos;
+    pos += vel;
+  }
+}
 
-    //if within the boundry that is being set up,
-    //search from inside-out instead
-    if(energy + Ek_min < 0.0) slope = -1.0;
-    vel[0] = vel[0]*slope;
-    vel[1] = vel[1]*slope;
-    vel[2] = vel[2]*slope;
+for (int p = 0; p < numPoints; p++)
+  if (found[p]) boundryPoints.push_back(points[p]);
+if (boundryPoints.size() < 4)
+  throw runtime_error("the equipotential surface was not found: use \"Equipotential\": \"no\"");
+}
 
-    while (!hit) {
-      //energy = potential(pos);
-      if (gas_buffer_flag == 1 || gas_buffer_flag == 4 || gas_buffer_flag == 5) {
-        energy = potential_He(pos);
-      } else if (gas_buffer_flag == 2) {
-        energy = potential_N2(pos);
-      } else if (gas_buffer_flag == 3) {
-        energy = potential_CO2(pos);
+/*
+ * Potential of the gas at the position. For the linear gases it is the average, with
+ * Boltzmann weights at 500 K, of the molecule oriented along X, Y and Z. The cutoffs are not
+ * applied: the surface is defined by the value of the potential.
+ */
+double Equipotential::potential(const Vec3 &pos) const {
+  const int natoms = mol.natoms;
+  const double *x = mol.x.data(), *y = mol.y.data(), *z = mol.z.data(), *q = mol.q.data();
+
+  // center of the gas: field, coulomb and, except in N2, Lennard-Jones
+  const bool lj = !gas.linear || gas.centralLJ;
+  const double *lj1 = gas.linear ? mol.lj1_central.data() : mol.lj1.data();
+  const double *lj2 = gas.linear ? mol.lj2_central.data() : mol.lj2.data();
+  double Ulj = 0.0, phi = 0.0, Ex = 0.0, Ey = 0.0, Ez = 0.0;
+  #pragma omp simd reduction(+:Ulj,phi,Ex,Ey,Ez)
+  for (int i = 0; i < natoms; i++) {
+    const double dx = pos.x - x[i], dy = pos.y - y[i], dz = pos.z - z[i];
+    const double r2inv = 1.0/(dx*dx + dy*dy + dz*dz);
+    const double r6inv = r2inv*r2inv*r2inv;
+    const double qrinv = q[i]*sqrt(r2inv);
+    Ulj += r6inv*(lj2[i]*r6inv - lj1[i]);
+    phi += qrinv;
+    Ex += qrinv*r2inv*dx;
+    Ey += qrinv*r2inv*dy;
+    Ez += qrinv*r2inv*dz;
+  }
+  double center = lj ? Ulj : 0.0;
+  if (inter.induced) center -= 0.5*inter.alpha*(Ex*Ex + Ey*Ey + Ez*Ez);
+  if (!gas.linear) return center;
+  if (inter.coulomb) center += gas.centralCharge*KCOUL*phi;
+
+  const double d = gas.halfLength;
+  const Vec3 axis[3] = {{d, 0.0, 0.0}, {0.0, d, 0.0}, {0.0, 0.0, d}};
+  double Umol[3];
+  for (int k = 0; k < 3; k++) {
+    Umol[k] = center;
+    for (const Vec3 &site : {pos + axis[k], pos - axis[k]}) {
+      double Usite = 0.0, phiSite = 0.0;
+      #pragma omp simd reduction(+:Usite,phiSite)
+      for (int i = 0; i < natoms; i++) {
+        const double dx = site.x - x[i], dy = site.y - y[i], dz = site.z - z[i];
+        const double r2inv = 1.0/(dx*dx + dy*dy + dz*dz);
+        const double r6inv = r2inv*r2inv*r2inv;
+        Usite += r6inv*(mol.lj2[i]*r6inv - mol.lj1[i]);
+        phiSite += q[i]*sqrt(r2inv);
       }
-
-      //potential energy vs kinetic energy condition
-      if ((energy + Ek_min)*slope <  0.0) {
-        hit = true;
-        //choose point with farthest distance
-        if (Math::vecModulus(prevPos) > Math::vecModulus(pos)) {
-          boundryPoints_temp[i*numRotations + n][0] = prevPos[0];
-          boundryPoints_temp[i*numRotations + n][1] = prevPos[1];
-          boundryPoints_temp[i*numRotations + n][2] = prevPos[2];
-        } else {
-          boundryPoints_temp[i*numRotations + n][0] = pos[0];
-          boundryPoints_temp[i*numRotations + n][1] = pos[1];
-          boundryPoints_temp[i*numRotations + n][2] = pos[2];
-        }
-        count++;
-      //if energy condition was not met,
-      //but traversed across other side of molecule  
-      } else if ((startX == 0 && startY/pos[1] <= 0)
-        || (startY == 0 && startX/pos[0] <= 0)
-        || (startX/pos[0] <= 0 && startY/pos[1] <= 0)) {
-          hit = true;
-      //update position vectors        
-      } else {
-        prevPos = pos;
-        pos = Math::addVec(pos,vel);
-      }
-    }
-  }
-}
-
-boundryPoints.reserve(count);
-count = 0;
-bool test;
-for (int i = 0; i < (signed)boundryPoints_temp.size(); i ++) {
-   test = !(boundryPoints_temp[i][0] == 0 && boundryPoints_temp[i][1] == 0 && boundryPoints_temp[i][2] == 0);
-   if (!(boundryPoints_temp[i][0] == 0 && boundryPoints_temp[i][1] == 0 && boundryPoints_temp[i][2] == 0)) {
-     boundryPoints.push_back(boundryPoints_temp[i]);
-     count++;
-   }
-}
-
-}
-
-double Equipotential::potential_He(vector<double> pos) {
-double pot;
-double epsilon_target, sigma_target;
-double Ulj, Uind;
-double Ex, Ey, Ez;
-
-Ulj = 0.0;
-Ex = 0.0;
-Ey = 0.0;
-Ez = 0.0;
-
-#pragma omp parallel for reduction(+:Ulj,Ex,Ey,Ez) 
-for (unsigned int i = 0; i < moleculeTarget->natoms; i++) {
-  double dx = pos[0] - moleculeTarget->x[i];
-  double dy = pos[1] - moleculeTarget->y[i];
-  double dz = pos[2] - moleculeTarget->z[i];
-
-  double r2 = dx*dx + dy*dy + dz*dz;
-  double r2inv = 1.0/r2;
-  double r6inv = r2inv*r2inv*r2inv;
-
-  double epsilon = moleculeTarget->eps[i];
-  double sigma = moleculeTarget->sig[i];
- 
-  double lj1 = 4.0*epsilon*pow(sigma,6);
-  double lj2 = lj1*pow(sigma,6);
-  Ulj += r6inv*(lj2*r6inv - lj1);
-
-  // ion-induced dipole interaction
-  if (polarizability_flag != 0) {
-    double rinv  = sqrt(r2inv);
-    double r3inv = rinv*r2inv;
-    double q = moleculeTarget->q[i];
-    Ex += q * dx * r3inv;
-    Ey += q * dy * r3inv;
-    Ez += q * dz * r3inv;
-  }  
-}
-
-pot = Ulj;
-
-if (polarizability_flag != 0) pot -= 0.5*alpha*(Ex*Ex + Ey*Ey + Ez*Ez);
-
-return pot;
-}
-
-double Equipotential::potential_N2(vector<double> pos) {
-double pot;
-double epsilon_target, sigma_target;
-double r_N[6][3], Ulj_N[6], Ucoul_N[6], Ucoul_C;
-double Ex, Ey, Ez;
-double Exx, Eyy, Ezz, Exy, Exz, Eyz;
-double qC, qN, d;
-
-qC = 0.965;
-qN = -0.5*qC;
-d = 0.5488;
-
-// Nitrogen 1 axis X
-r_N[0][0] = pos[0] + d;
-r_N[0][1] = pos[1];
-r_N[0][2] = pos[2];
-// Nitrogen 2 axis X
-r_N[1][0] = pos[0] - d;
-r_N[1][1] = pos[1];
-r_N[1][2] = pos[2];
-// Nitrogen 1 axis Y
-r_N[2][0] = pos[0];
-r_N[2][1] = pos[1] + d;
-r_N[2][2] = pos[2];
-// Nitrogen 2 axis Y
-r_N[3][0] = pos[0];
-r_N[3][1] = pos[1] - d;
-r_N[3][2] = pos[2];
-// Nitrogen 1 axis Z
-r_N[4][0] = pos[0];
-r_N[4][1] = pos[1];
-r_N[4][2] = pos[2] + d;
-// Nitrogen 2 axis Z
-r_N[5][0] = pos[0];
-r_N[5][1] = pos[1];
-r_N[5][2] = pos[2] - d;
-
-for (int i = 0; i < 6; i++) {
-  Ulj_N[i] = 0.0;
-  Ucoul_N[i] = 0.0;
-}
-
-Ucoul_C = 0.0;
-Ex = 0.0;
-Ey = 0.0;
-Ez = 0.0;
-Exx = 0.0;
-Eyy = 0.0;
-Ezz = 0.0;
-Exy = 0.0;
-Exz = 0.0;
-Eyz = 0.0;
-
-#pragma omp parallel for reduction(+:Ulj_N,Ucoul_N,Ucoul_C,Ex,Ey,Ez) 
-for (int i = 0; i < moleculeTarget->natoms; i++) {
-  double r_target[3];
-  r_target[0] = moleculeTarget->x[i];
-  r_target[1] = moleculeTarget->y[i];
-  r_target[2] = moleculeTarget->z[i];
-  double q = moleculeTarget->q[i];
-  double epsilon = moleculeTarget->eps[i];
-  double sigma = moleculeTarget->sig[i];
-  double lj1 = 4.0*epsilon*pow(sigma,6);
-  double lj2 = lj1*pow(sigma,6);
-
-  // nitrogen calculations
-  for (int k =0; k < 6; k++) {
-    double dx = r_N[k][0] - r_target[0];
-    double dy = r_N[k][1] - r_target[1];
-    double dz = r_N[k][2] - r_target[2];
-
-    double r2 = dx*dx + dy*dy + dz*dz;
-    double r2inv = 1.0/r2;
-    double r6inv = r2inv*r2inv*r2inv;
-
-    double Ulj = r6inv*(lj2*r6inv - lj1);
-    Ulj_N[k] += Ulj;
-
-    if (polarizability_flag != 0) {
-      double rinv  = sqrt(r2inv);
-      double Ucoul = qN*q*rinv*KCOUL;
-      Ucoul_N[k] += Ucoul;
+      Umol[k] += Usite;
+      if (inter.coulomb) Umol[k] += gas.outerCharge*KCOUL*phiSite;
     }
   }
 
-  // central particle calculations
-  if (polarizability_flag != 0) {
-    double dx = pos[0] - r_target[0];
-    double dy = pos[1] - r_target[1];
-    double dz = pos[2] - r_target[2];
-    double r2 = dx*dx + dy*dy + dz*dz;
-    double r = sqrt(r2);
-    double rinv = 1.0/r;
-    double Ucoul = qC*q*rinv*KCOUL;
-
-    Ucoul_C += Ucoul;
-
-    double r2inv = 1.0/r2;
-    double r3inv = rinv*r2inv;
-
-    Ex += dx * q * r3inv;
-    Ey += dy * q * r3inv;
-    Ez += dz * q * r3inv;
+  const double Umin = min(Umol[0],min(Umol[1],Umol[2]));
+  const double kBT = BOLTZMANN_K * 500.0 * J_TO_eV * eV_TO_KCAL_MOL;
+  double Z = 0.0, pot = 0.0;
+  for (double U : Umol) {
+    const double weight = exp(-(U - Umin)/kBT);
+    Z += weight;
+    pot += weight*U;
   }
-}
-
-double Uind;
-Uind = -0.5 * alpha * (Ex*Ex + Ey*Ey + Ez*Ez);
-
-double Umol[3];
-Umol[0] = Ulj_N[0] + Ulj_N[1] + Ucoul_N[0] + Ucoul_N[1] + Uind + Ucoul_C;
-Umol[1] = Ulj_N[2] + Ulj_N[3] + Ucoul_N[2] + Ucoul_N[3] + Uind + Ucoul_C;
-Umol[2] = Ulj_N[4] + Ulj_N[5] + Ucoul_N[4] + Ucoul_N[5] + Uind + Ucoul_C;
-
-double Umin;
-Umin = min(Umol[0],min(Umol[1],Umol[2]));
-
-double dU, Z, kBT, T;
-dU =0.0;
-Z = 0.0;
-T = 500.0;
-kBT = BOLTZMANN_K * T * J_TO_eV * eV_TO_KCAL_MOL;
-
-for (int i = 0; i < 3; i++) {
-  dU = Umol[i] - Umin;
-  Z += exp(-dU/kBT);
-}
-
-double w;
-pot = 0.0;
-for (int i = 0; i < 3; i++) {
-  dU = Umol[i] - Umin;
-  w = exp(-dU/kBT)/Z;
-  pot += w * Umol[i];
-}
-
-return pot;
-}
-
-/* developed in progress */
-double Equipotential::potential_CO2(vector<double> pos) {
-double pot;
-double epsilon_target, sigma_target;
-double r_O[6][3], Ulj_O[6], Ucoul_O[6], Ulj_C, Ucoul_C;
-double Ex, Ey, Ez;
-double Exx, Eyy, Ezz, Exy, Exz, Eyz;
-double qC, qO, d;
-double eps_O, eps_C;
-double sig_O, sig_C;
-
-qC = 0.6512;
-qO = -0.3256;
-d = 1.149;
-
-eps_O = 0.159; 
-eps_C = 0.055;   
-sig_O = 3.033; 
-sig_C = 2.757; 
-
-// Oxygen 1 axis X
-r_O[0][0] = pos[0] + d;
-r_O[0][1] = pos[1];
-r_O[0][2] = pos[2];
-// Oxygen 2 axis X
-r_O[1][0] = pos[0] - d;
-r_O[1][1] = pos[1];
-r_O[1][2] = pos[2];
-// Oxygen 1 axis Y
-r_O[2][0] = pos[0];
-r_O[2][1] = pos[1] + d;
-r_O[2][2] = pos[2];
-// Oxygen 2 axis Y
-r_O[3][0] = pos[0];
-r_O[3][1] = pos[1] - d;
-r_O[3][2] = pos[2];
-// Oxygen 1 axis Z
-r_O[4][0] = pos[0];
-r_O[4][1] = pos[1];
-r_O[4][2] = pos[2] + d;
-// Oxygen 2 axis Z
-r_O[5][0] = pos[0];
-r_O[5][1] = pos[1];
-r_O[5][2] = pos[2] - d;
-
-Ulj_C = 0.0;
-Ucoul_C = 0.0;
-for (int i = 0; i < 6; i++) {
-  Ulj_O[i] = 0.0;
-  Ucoul_O[i] = 0.0;
-}
-
-Ex = 0.0;
-Ey = 0.0;
-Ez = 0.0;
-Exx = 0.0;
-Eyy = 0.0;
-Ezz = 0.0;
-Exy = 0.0;
-Exz = 0.0;
-Eyz = 0.0;
-
-#pragma omp parallel for reduction(+:Ulj_O,Ucoul_O,Ulj_C,Ucoul_C,Ex,Ey,Ez) 
-for (int i = 0; i < moleculeTarget->natoms; i++) {
-  double r_target[3];
-  r_target[0] = moleculeTarget->x[i];
-  r_target[1] = moleculeTarget->y[i];
-  r_target[2] = moleculeTarget->z[i];
-  double q = moleculeTarget->q[i];
-  double epsilon = moleculeTarget->eps[i];
-  double sigma = moleculeTarget->sig[i];
-  double lj1 = 4.0*epsilon*pow(sigma,6);
-  double lj2 = lj1*pow(sigma,6);
-
-  // oxygen calculations
-  for (int k =0; k < 6; k++) {
-    double dx = r_O[k][0] - r_target[0];
-    double dy = r_O[k][1] - r_target[1];
-    double dz = r_O[k][2] - r_target[2];
-
-    double r2 = dx*dx + dy*dy + dz*dz;
-    double r2inv = 1.0/r2;
-    double r6inv = r2inv*r2inv*r2inv;
-  
-    double Ulj = r6inv*(lj2*r6inv - lj1);
-    Ulj_O[k] += Ulj;
-
-    if (polarizability_flag != 0) {
-      double rinv  = sqrt(r2inv);
-      double Ucoul = qO*q*rinv*KCOUL;
-      Ucoul_O[k] += Ucoul;
-    }
-  }
-
-  // carbon particle calculations
-  double dx = pos[0] - r_target[0];
-  double dy = pos[1] - r_target[1];
-  double dz = pos[2] - r_target[2];
-  double r2 = dx*dx + dy*dy + dz*dz;
-  double r2inv = 1.0/r2;
-  double r6inv = r2inv*r2inv*r2inv;
-
-  double epsilon_central = moleculeTarget->eps_central[i];
-  double sigma_central = moleculeTarget->sig_central[i];
-  double lj1_central= 4.0*epsilon_central*pow(sigma_central,6);
-  double lj2_central = lj1_central*pow(sigma_central,6);
-
-  double Ulj = r6inv*(lj2_central*r6inv - lj1_central);
-  Ulj_C += Ulj;
-
-  if (polarizability_flag != 0) {    
-    double r = sqrt(r2);
-    double rinv = 1.0/r;     
-    double Ucoul = qC*q*rinv*KCOUL;
-    Ucoul_C += Ucoul;
-
-    double r2inv = 1.0/r2;
-    double r3inv = rinv*r2inv;
-
-    Ex += dx * q * r3inv;
-    Ey += dy * q * r3inv;
-    Ez += dz * q * r3inv;
-  }
-}
-
-double Uind;
-Uind = -0.5 * alpha * (Ex*Ex + Ey*Ey + Ez*Ez);
-
-double Umol[3];
-Umol[0] = Ulj_O[0] + Ulj_O[1] + Ucoul_O[0] + Ucoul_O[1] + Uind + Ulj_C + Ucoul_C;
-Umol[1] = Ulj_O[2] + Ulj_O[3] + Ucoul_O[2] + Ucoul_O[3] + Uind + Ulj_C + Ucoul_C;
-Umol[2] = Ulj_O[4] + Ulj_O[5] + Ucoul_O[4] + Ucoul_O[5] + Uind + Ulj_C + Ucoul_C;
-
-double Umin;
-Umin = min(Umol[0],min(Umol[1],Umol[2]));
-
-double dU, Z, kBT, T;
-dU =0.0;
-Z = 0.0;
-T = 500.0;
-kBT = BOLTZMANN_K * T * J_TO_eV * eV_TO_KCAL_MOL;
-
-for (int i = 0; i < 3; i++) {
-  dU = Umol[i] - Umin;
-  Z += exp(-dU/kBT);
-}
-
-double w;
-pot = 0.0;
-for (int i = 0; i < 3; i++) {
-  dU = Umol[i] - Umin;
-  w = exp(-dU/kBT)/Z;
-  pot += w * Umol[i];
-}
-
-return pot;
+  return pot/Z;
 }
 
 void Equipotential::ellipsoid() {
@@ -574,18 +196,14 @@ aUncert = 0, bUncert = 0, cUncert = 0;
 //double x2 = 0, y2 = 0, z2 = 0, x4 = 0, y4 = 0, z4 = 0, x2y2 = 0, x2z2 = 0, y2z2 = 0;
 
 //calculate sumamtion over data coordinates
-#pragma omp parallel for reduction(+:mu,nu,epsilon,delta,sigma,rho,alpha,beta,gamma)
-for (int i = 0; i < boundryPoints.size(); i++) {
-  double x2 = boundryPoints[i][0]*boundryPoints[i][0];
-  double y2 = boundryPoints[i][1]*boundryPoints[i][1];
-  double z2 = boundryPoints[i][2]*boundryPoints[i][2];
+for (size_t i = 0; i < boundryPoints.size(); i++) {
+  double x2 = boundryPoints[i].x*boundryPoints[i].x;
+  double y2 = boundryPoints[i].y*boundryPoints[i].y;
+  double z2 = boundryPoints[i].z*boundryPoints[i].z;
 
   double x4 = x2*x2;
   double y4 = y2*y2; 
   double z4 = z2*z2;
-  double x2y2 = x2*y2;
-  double x2z2 = x2*z2;
-  double y2z2 = y2*z2;
 
   mu = mu + x4;
   nu = nu + y4;
@@ -613,6 +231,9 @@ B = (mu*(beta*epsilon - gamma*rho)
 C = (mu*(nu*gamma - beta*rho)
    + delta*(beta*sigma - delta*gamma)
    + alpha*(delta*rho - nu*sigma)) / det;
+
+if (!(A > 0.0 && B > 0.0 && C > 0.0))
+  throw runtime_error("the ellipsoid fit failed: use \"Equipotential\": \"no\"");
 
 a = 1.0/sqrt(A); b = 1.0/sqrt(B); c = 1.0/sqrt(C);
 
@@ -654,9 +275,9 @@ cout << "*********************************************************"
             << endl;
 cout << "Axis Length: " << a << "  "<< b << "  "<< c << "  Ang" << endl;
 cout << "Uncertainy: " << aUncert << "  "<< bUncert << "  "<< cUncert << endl;
-cout << "Percent Uncert: " << aUncert*100/a << "  "<< bUncert*100/b << "  "<< cUncert*100/b << endl;
+cout << "Percent Uncert: " << aUncert*100/a << "  "<< bUncert*100/b << "  "<< cUncert*100/c << endl;
 cout << "RMSD: " << rmsd << endl;
-cout << "Covariance matrix: " << rmsd << endl;
+cout << "Covariance matrix: " << endl;
 cout << "{  " << cov_aa << "  " << cov_ab << "  " << cov_ac << "  }" << endl;
 cout << "{  " << cov_ab << "  " << cov_bb << "  " << cov_bc << "  }" << endl;
 cout << "{  " << cov_ac << "  " << cov_bc << "  " << cov_cc << "  }" << endl;
@@ -671,7 +292,7 @@ cout << "Ellipsoid axes further expanded by: " << enlargeAmount << " Ang" << end
 
 void Equipotential::enlargeEllipsoidBoundry() {
 
-double aOld = a, bOld = b, cOld = c;
+double aOld = a;
 
 bool accept = false;
 double aInc = 0.01;
@@ -681,12 +302,9 @@ int i = 0;
 
 double mag = 0;
 
-int counter = 0;
-
 // continue to enlarge ellipsoid until all
 //boundry points are inside
 do {
-  counter++;
   //loop through all boundry points
   for (i = 0; i < (signed)boundryPoints.size() + 1; i++) {
      //incase running in an infinite loop
@@ -696,9 +314,9 @@ do {
      }
 
      //definition of al ellipsoid: (x/z)^2 + (y/b)^2 + (z/c)^2 = 1
-     mag = boundryPoints[i][0]*boundryPoints[i][0] / (a*a)
-         + boundryPoints[i][1]*boundryPoints[i][1] / (b*b)
-         + boundryPoints[i][2]*boundryPoints[i][2] / (c*c);
+     mag = boundryPoints[i].x*boundryPoints[i].x / (a*a)
+         + boundryPoints[i].y*boundryPoints[i].y / (b*b)
+         + boundryPoints[i].z*boundryPoints[i].z / (c*c);
      if (mag > 1) {
        a = a + aInc;
        b = b + bInc;
@@ -711,5 +329,3 @@ do {
 enlargeAmount = a - aOld;
 
 }
-
-

@@ -17,50 +17,26 @@
 #ifndef MASSCCS_V1_GASBUFFER_H
 #define MASSCCS_V1_GASBUFFER_H
 
-#include "GasBuffer.h"
-#include <cmath>
-#include <vector>
-#include <iomanip>
-#include <sstream>
 #include <string>
-#include "Math.h"
-#include <algorithm>
-#include <vector>
-#include <fstream>
-#include <stdio.h>
-#include <cstring>
-#include <iostream>
-#include "Constants.h"
 
-using namespace std;
-
+/*
+ * Constant properties of the buffer gas, shared by all the trajectories.
+ *  - atomic gases (He, Ar, co2 of one site): one Lennard-Jones site at the center of mass
+ *  - linear gases (N2, CO2): two equal outer sites at +-halfLength plus a central site
+ */
 class GasBuffer {
-private:
-  void gas_properties();
-
 public:
-  GasBuffer(int gas_buffer_flag);
-  unsigned int natoms;
-  unsigned int datoms;
-  int id;
-  string *atomName;
-  double *x;
-  double *y;
-  double *z;
-  double *q;
-  double *m;
-  double *eps;
-  double *sig;
-  double *vx;
-  double *vy;
-  double *vz;
-  double mass;
-  double rcm[3];
-  double vcm[3];
-  string gas_type;
-  double d;
-  double alpha_radial;
-  double alpha_axial;
+  explicit GasBuffer(unsigned int gas_buffer_flag);
+
+  std::string gas_type;
+  bool linear = false;       // rigid linear molecule
+  bool centralLJ = false;    // the central site has Lennard-Jones interaction
+  double mass = 0.0;         // amu
+  double outerMass = 0.0;    // amu, mass of each outer site
+  double outerCharge = 0.0;  // e
+  double centralCharge = 0.0;// e
+  double halfLength = 0.0;   // Ang, distance from the center to the outer sites
+  double inertia = 0.0;      // amu.Ang^2
 };
 
 #endif // MASSCCS_V1_GASBUFFER_H

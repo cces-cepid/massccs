@@ -17,17 +17,30 @@
 #ifndef MASSCCS_V1_RANDOMNUMBER_H
 #define MASSCCS_V1_RANDOMNUMBER_H
 
-#include <random>
+#include <array>
+#include <cstdint>
 
+/*
+ * Philox4x32-10 counter based generator (Salmon et al., SC11), the same algorithm as
+ * std::philox4x32 of C++26. The numbers are a function of the seed and of the trajectory
+ * index only, so they do not depend on the number of threads and need not be stored.
+ */
 class RandomNumber {
-private:
-  unsigned long min, max;
-  std::mt19937 randomNumber;
-
 public:
-  explicit RandomNumber(unsigned int seed);
+  using Block = std::array<std::uint32_t, 4>;
 
+  RandomNumber(std::uint32_t seed, std::uint64_t trajectory);
+
+  // uniform in [0,1): never returns 1
   double getRandomNumber();
+
+  static Block philox(Block counter, std::uint32_t key0, std::uint32_t key1);
+
+private:
+  std::uint32_t seed;
+  Block counter;
+  Block values{};
+  int used = 4;
 };
 
 #endif // MASSCCS_V1_RANDOMNUMBER_H
