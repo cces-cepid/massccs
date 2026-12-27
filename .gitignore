@@ -2,6 +2,9 @@
 /build*/
 /docs/build/
 
+# generated from massccs-recipe.py
+/Dockerfile
+
 # local files
 *.o
 core

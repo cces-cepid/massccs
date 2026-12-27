@@ -21,6 +21,8 @@ If you use MassCCS in your research please, cite the following papers:
 
 [`tests`](tests): This directory contains the automated tests.
 
+[`massccs-recipe.py`](massccs-recipe.py): Recipe of the Docker image with the build environment.
+
 [`RELEASE_NOTES.md`](RELEASE_NOTES.md): Changes of each version.
 
 [`docs`](docs): This directory contains an updated user manual.
@@ -78,6 +80,39 @@ The tests check the forces, the input files, all the combinations of options and
 cd .. # need to execute massccs from root dir
 ./build/massccs inputs/configs/input.json > results/c60_CO2.log
 ```
+
+## Docker image
+
+The recipe [`massccs-recipe.py`](massccs-recipe.py) generates a Docker image with everything needed to compile and test MassCCS (Ubuntu 26.04, GCC 16, CMake 3.31.9 and Python 3). The image has the tools only: MassCCS is compiled from your copy of the repository.
+
+You need [Docker](https://docs.docker.com/get-docker/) and [HPC Container Maker](https://github.com/NVIDIA/hpc-container-maker) (`hpccm`), which converts the recipe into a Dockerfile:
+
+```bash
+pip install hpccm
+```
+
+Build the image from the root of the repository. It uses about 2.4 GB of disk:
+
+```bash
+hpccm --recipe massccs-recipe.py --format docker > Dockerfile
+docker build -t massccs - < Dockerfile
+```
+
+Compile and test MassCCS in the container. The repository is mounted in `/massccs`, so the files stay on your computer, and `-u` makes you their owner:
+
+```bash
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/massccs -w /massccs massccs \
+  bash -c "cmake -S . -B build-docker && cmake --build build-docker -j4 && cd build-docker && ctest -j4"
+```
+
+Run a calculation:
+
+```bash
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/massccs -w /massccs massccs \
+  ./build-docker/massccs inputs/configs/input.json > results/c60_CO2.log
+```
+
+The molecules and the JSON files must be inside of the repository directory, because the container only sees that directory. To work inside of the container, use `docker run --rm -it` with the same options and `bash` as the command.
 
 For more information about the software installation and used review the ["MassCCS doc"](https://massccs.readthedocs.io/en/latest/)
 
